@@ -71,4 +71,5 @@ export 'src/widgets/scene_view.dart'
         SceneView,
         SceneViewController,
         SceneViewsBuilder;
+export 'src/widgets/scene_view_pacing.dart' show SceneViewPacingStats;
 export 'src/widgets/widget_host.dart' show WidgetHost;

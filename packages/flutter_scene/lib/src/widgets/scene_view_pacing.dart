@@ -119,3 +119,32 @@ final class PacedTickerSleep {
     return true;
   }
 }
+
+/// How `SceneView.maxFrameRate` has paced a process's views, counted since
+/// the app started. See
+/// `SceneView.pacingStats`.
+/// {@category Debugging and profiling}
+final class SceneViewPacingStats {
+  /// Frames rendered under a `maxFrameRate`.
+  int frames = 0;
+
+  /// Display refreshes a view was awake for and skipped. Flutter composited
+  /// the app on each of them.
+  int skippedRefreshes = 0;
+
+  /// Times a paced sleep stopped a ticker between frames.
+  int sleeps = 0;
+
+  /// Times `restBetweenFrames` muted a ticker between frames.
+  int rests = 0;
+
+  Map<String, int> toJson() => {
+    'frames': frames,
+    'skippedRefreshes': skippedRefreshes,
+    'sleeps': sleeps,
+    'rests': rests,
+  };
+}
+
+/// The process's counts, which every view adds to.
+final SceneViewPacingStats sceneViewPacingStats = SceneViewPacingStats();

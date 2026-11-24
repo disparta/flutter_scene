@@ -226,6 +226,172 @@ void main() {
     expect(count, inInclusiveRange(118, 122));
   });
 
+  testWidgets(
+    'restBetweenFrames schedules no Flutter frame on a skipped refresh',
+    (tester) async {
+      final scene = _tryScene();
+      if (scene == null) {
+        markTestSkipped('No Impeller GPU context');
+        return;
+      }
+      tester.view.display.refreshRate = 60;
+      addTearDown(tester.view.display.reset);
+      final restsBefore = SceneView.pacingStats.rests;
+      final ticks = <Duration>[];
+      await tester.pumpWidget(
+        _sized(
+          SceneView(
+            scene,
+            camera: PerspectiveCamera(),
+            maxFrameRate: 30,
+            restBetweenFrames: true,
+            onTick: (elapsed, _) => ticks.add(elapsed),
+          ),
+        ),
+      );
+      var frames = 0;
+      tester.binding.addPersistentFrameCallback((_) => frames++);
+      // Two seconds of a 60 Hz display, with a little timestamp jitter.
+      for (var i = 0; i < 120; i++) {
+        await tester.pump(Duration(microseconds: 16667 + (i % 3 - 1) * 400));
+      }
+      expect(ticks.length, inInclusiveRange(59, 61));
+      for (var i = 2; i < ticks.length; i++) {
+        final gap = (ticks[i] - ticks[i - 1]).inMicroseconds;
+        expect(gap, inInclusiveRange(32000, 34600));
+      }
+      expect(
+        SceneView.pacingStats.rests,
+        greaterThanOrEqualTo(restsBefore + 58),
+      );
+      // The refreshes in between drew nothing at all.
+      expect(frames, inInclusiveRange(59, 62));
+    },
+  );
+
+  testWidgets(
+    'restBetweenFrames at the refresh rate keeps ticking every refresh',
+    (tester) async {
+      final scene = _tryScene();
+      if (scene == null) {
+        markTestSkipped('No Impeller GPU context');
+        return;
+      }
+      tester.view.display.refreshRate = 60;
+      addTearDown(tester.view.display.reset);
+      var count = 0;
+      await tester.pumpWidget(
+        _sized(
+          SceneView(
+            scene,
+            camera: PerspectiveCamera(),
+            maxFrameRate: 60,
+            restBetweenFrames: true,
+            onTick: (_, __) => count++,
+          ),
+        ),
+      );
+      for (var i = 0; i < 60; i++) {
+        await tester.pump(const Duration(microseconds: 16667));
+        expect(tester.binding.hasScheduledFrame, isTrue);
+      }
+      expect(count, inInclusiveRange(59, 61));
+    },
+  );
+
+  testWidgets('a resting capped view wakes when its cap is lifted', (
+    tester,
+  ) async {
+    final scene = _tryScene();
+    if (scene == null) {
+      markTestSkipped('No Impeller GPU context');
+      return;
+    }
+    tester.view.display.refreshRate = 60;
+    addTearDown(tester.view.display.reset);
+    var count = 0;
+    Widget view(double? cap) => _sized(
+      SceneView(
+        scene,
+        camera: PerspectiveCamera(),
+        maxFrameRate: cap,
+        restBetweenFrames: true,
+        onTick: (_, __) => count++,
+      ),
+    );
+    await tester.pumpWidget(view(10));
+    await tester.pump(const Duration(microseconds: 16667));
+    expect(tester.binding.hasScheduledFrame, isFalse);
+    await tester.pumpWidget(view(null));
+    count = 0;
+    for (var i = 0; i < 30; i++) {
+      await tester.pump(const Duration(microseconds: 16667));
+    }
+    expect(count, inInclusiveRange(29, 30));
+    // Disposing mid-rest leaves no timer behind.
+    await tester.pumpWidget(view(10));
+    await tester.pump(const Duration(microseconds: 16667));
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('without restBetweenFrames the paced sleep is in charge', (
+    tester,
+  ) async {
+    final scene = _tryScene();
+    if (scene == null) {
+      markTestSkipped('No Impeller GPU context');
+      return;
+    }
+    tester.view.display.refreshRate = 60;
+    addTearDown(tester.view.display.reset);
+    final stats = SceneView.pacingStats;
+    // Runs a capped view for two seconds of a 60 Hz display.
+    Future<SceneViewPacingStats> run(double cap, {required bool rest}) async {
+      final before = stats.toJson();
+      await tester.pumpWidget(
+        _sized(
+          SceneView(
+            scene,
+            key: UniqueKey(),
+            camera: PerspectiveCamera(),
+            maxFrameRate: cap,
+            restBetweenFrames: rest,
+          ),
+        ),
+      );
+      for (var i = 0; i < 120; i++) {
+        await tester.pump(const Duration(microseconds: 16667));
+      }
+      await tester.pumpWidget(const SizedBox());
+      return SceneViewPacingStats()
+        ..frames = stats.frames - before['frames']!
+        ..skippedRefreshes =
+            stats.skippedRefreshes - before['skippedRefreshes']!
+        ..sleeps = stats.sleeps - before['sleeps']!
+        ..rests = stats.rests - before['rests']!;
+    }
+
+    // One skipped refresh: awake for it by default, asleep with the rest.
+    final awake = await run(30, rest: false);
+    expect(awake.frames, inInclusiveRange(59, 61));
+    expect(awake.rests, 0);
+    expect(awake.sleeps, 0);
+    expect(awake.skippedRefreshes, inInclusiveRange(58, 61));
+    final resting = await run(30, rest: true);
+    expect(resting.frames, inInclusiveRange(59, 61));
+    expect(resting.rests, greaterThan(57));
+    expect(resting.sleeps, 0);
+    expect(resting.skippedRefreshes, lessThan(3));
+
+    // Several skipped refreshes: both let the app rest, each its own way.
+    final sleeping = await run(10, rest: false);
+    expect(sleeping.sleeps, greaterThan(10));
+    expect(sleeping.rests, 0);
+    final restingLong = await run(10, rest: true);
+    expect(restingLong.rests, greaterThan(10));
+    expect(restingLong.sleeps, 0);
+  });
+
   testWidgets('autoTick: false does not tick', (tester) async {
     final scene = _tryScene();
     if (scene == null) {

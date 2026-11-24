@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:developer' show Timeline;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart'
@@ -217,6 +218,7 @@ class SceneView extends StatefulWidget {
     this.onTick,
     this.clock,
     this.maxFrameRate,
+    this.restBetweenFrames = false,
     this.loading,
     this.loadingBuilder,
     this.errorBuilder,
@@ -272,6 +274,7 @@ class SceneView extends StatefulWidget {
     this.onTick,
     this.clock,
     this.maxFrameRate,
+    this.restBetweenFrames = false,
     this.loading,
     this.loadingBuilder,
     this.errorBuilder,
@@ -410,6 +413,24 @@ class SceneView extends StatefulWidget {
   /// [SceneViewController.requestFrame] for each frame.
   final double? maxFrameRate;
 
+  /// Whether a [maxFrameRate] that skips any whole display refresh stops the
+  /// view from scheduling Flutter frames on it, off the web.
+  ///
+  /// False by default, which leaves the ticker's paced sleep in charge. On
+  /// native platforms that one stays awake when a frame skips a single refresh
+  /// (30 on a 60 Hz display, 60 on a 120 Hz one) and on Windows always, so
+  /// Flutter still composites the whole app on the skipped refreshes. True
+  /// mutes the ticker until just before the next frame is due instead, from
+  /// one skipped refresh up, going by the display's reported refresh rate.
+  ///
+  /// The web keeps the paced sleep either way. [pacingStats] shows which of
+  /// the two a view used.
+  final bool restBetweenFrames;
+
+  /// How [maxFrameRate] has paced this process's views so far, for telling
+  /// whether [restBetweenFrames] or the paced sleep is at work.
+  static SceneViewPacingStats get pacingStats => sceneViewPacingStats;
+
   /// Resources this view waits for before it reveals the scene.
   ///
   /// While the group is loading (and while the engine's shared static
@@ -524,6 +545,14 @@ class _SceneViewState extends State<SceneView>
   Duration? _frameDue;
   final PacedTickerSleep _pace = PacedTickerSleep();
 
+  // Wakes the ticker for the next capped frame with
+  // [SceneView.restBetweenFrames]; non-null while resting. A running ticker
+  // schedules a Flutter frame on every display refresh, and Flutter
+  // composites each one in full whether or not anything changed, so under a
+  // cap that skips refreshes the ticker is muted between frames instead of
+  // ticking and returning early.
+  Timer? _wake;
+
   Clock get _clock => widget.clock ?? clock;
 
   // Zero-based clock: the ticker's raw elapsed at the moment the scene is
@@ -588,6 +617,9 @@ class _SceneViewState extends State<SceneView>
       _wakeOnDemand(frames: settleFrames);
     } else if (!widget.autoTick) {
       _repaint.notify();
+    } else if (_wake != null) {
+      _wakeTicker();
+      _frameDue = null;
     } else if (_pace.isSleeping) {
       _pace.cancelTimer();
       _frameDue = null;
@@ -670,6 +702,16 @@ class _SceneViewState extends State<SceneView>
         !(_ticker?.isActive ?? false)) {
       return;
     }
+    if (_restsBetweenFrames) {
+      final due = _frameDue;
+      if (due != null) {
+        _restUntil(
+          due - frameTimeStamp,
+          Duration(microseconds: (1e6 / rate).round()),
+        );
+      }
+      return;
+    }
     if (_pace.consumeReprobeDue()) return;
     final due = _frameDue;
     if (due == null) return;
@@ -697,6 +739,7 @@ class _SceneViewState extends State<SceneView>
     assert(!_pace.isSleeping);
     _pace.sleepStartTimeStamp = frameTimeStamp;
     _pace.sleptSinceReprobe++;
+    sceneViewPacingStats.sleeps++;
     _ticker?.stop();
     _pace.lastVsyncElapsed = null;
     _pace.wakeTimer = Timer(sleep, _resumePacedTicker);
@@ -707,7 +750,9 @@ class _SceneViewState extends State<SceneView>
   bool get _nextFrameIsComing {
     final ticker = _ticker;
     if (ticker == null || !widget.autoTick || !_revealed) return false;
-    return ticker.isTicking || (_pace.isSleeping && !ticker.muted);
+    return ticker.isTicking ||
+        (_pace.isSleeping && !ticker.muted) ||
+        (_wake != null && TickerMode.getValuesNotifier(context).value.enabled);
   }
 
   // A paced frame's GPU work, or a deferred load, finished. A running or
@@ -720,7 +765,12 @@ class _SceneViewState extends State<SceneView>
     // A scene change waits for the next paced frame, which paints it.
     if (_scene.repaintRequestIsSceneChange && _nextFrameIsComing) return;
     if (widget.autoTick && _revealed) {
-      if (_pace.isSleeping) {
+      if (_wake != null) {
+        // Resting between capped frames: wake and render on the next refresh.
+        _wakeTicker();
+        _frameDue = null;
+        if (_ticker?.isTicking ?? false) return;
+      } else if (_pace.isSleeping) {
         _pace.cancelTimer();
         _frameDue = null;
         _resumePacedTicker();
@@ -780,6 +830,17 @@ class _SceneViewState extends State<SceneView>
     if (widget.maxFrameRate != oldWidget.maxFrameRate ||
         (widget.clock != null && _pace.isSleeping)) {
       _resetPacing(wakeIfSleeping: true);
+    }
+    if (widget.restBetweenFrames != oldWidget.restBetweenFrames) {
+      _resetPacing(wakeIfSleeping: true);
+    }
+    if (_wake != null &&
+        (widget.maxFrameRate != oldWidget.maxFrameRate ||
+            widget.restBetweenFrames != oldWidget.restBetweenFrames ||
+            widget.autoTick != oldWidget.autoTick ||
+            !identical(widget.scene, oldWidget.scene))) {
+      _wakeTicker();
+      _frameDue = null;
     }
     if (widget.autoTick != oldWidget.autoTick) {
       // One ticker for the state's life, stopped and restarted: the
@@ -985,6 +1046,8 @@ class _SceneViewState extends State<SceneView>
       // A quarter period of slack picks the refresh nearest the deadline.
       if (due != null && frameTimeStamp < due - pacedFrameSlack(period)) {
         _pace.noteSkip();
+        sceneViewPacingStats.skippedRefreshes++;
+        _restUntil(due - frameTimeStamp, period);
         return;
       }
       // Deadlines advance by whole periods to hold the average rate; one
@@ -993,6 +1056,7 @@ class _SceneViewState extends State<SceneView>
           ? frameTimeStamp + period
           : due + period;
       _pace.noteFrameStarted();
+      sceneViewPacingStats.frames++;
     }
     final revealElapsed = elapsed - _tickOrigin;
     final deltaSeconds = _lastTickTime == null
@@ -1022,6 +1086,56 @@ class _SceneViewState extends State<SceneView>
       }
     }
     _afterFrameTick(rate, now, frameTimeStamp);
+  }
+
+  bool get _restsBetweenFrames => !kIsWeb && widget.restBetweenFrames;
+
+  // Mutes the ticker until shortly before the frame due in [untilDue], when
+  // the cap's [period] leaves at least one whole display refresh to skip.
+  // The paced sleep stops and restarts its ticker instead (see
+  // [_afterFrameTick]).
+  void _restUntil(Duration untilDue, Duration period) {
+    final ticker = _ticker;
+    if (!_restsBetweenFrames || ticker == null || ticker.muted) return;
+    final rate = View.maybeOf(context)?.display.refreshRate ?? 0;
+    final refresh = Duration(
+      microseconds: (1e6 / (rate.isFinite && rate > 0 ? rate : 60)).round(),
+    );
+    if (period < refresh * 1.5) return;
+    // Wake just after the refresh before the deadline's own has passed,
+    // which leaves a timer running late nearly a whole refresh to still
+    // catch the deadline. Waking a little early only costs one tick that
+    // returns without rendering.
+    final lead = refresh - const Duration(milliseconds: 2);
+    final wait = untilDue - lead - _sinceFrameStart(period);
+    if (wait < const Duration(milliseconds: 2)) return;
+    ticker.muted = true;
+    _wake?.cancel();
+    _wake = Timer(wait, _wakeTicker);
+    sceneViewPacingStats.rests++;
+  }
+
+  // How long ago the frame being built began, by the engine's own clock.
+  // The ticker's elapsed time is the frame's vsync, and a busy raster thread
+  // holds the UI thread's frame back by most of a refresh, so a rest timed
+  // from the tick alone would wake after the refresh it aimed for. Zero when
+  // the two clocks do not line up (tests drive frames with their own).
+  Duration _sinceFrameStart(Duration period) {
+    final late =
+        Timeline.now -
+        SchedulerBinding.instance.currentSystemFrameTimeStamp.inMicroseconds;
+    return late > 0 && late < period.inMicroseconds
+        ? Duration(microseconds: late)
+        : Duration.zero;
+  }
+
+  // Ends a rest early or on time. The ticker provider mutes the ticker
+  // itself while tickers are disabled for this subtree, which stands.
+  void _wakeTicker() {
+    _wake?.cancel();
+    _wake = null;
+    if (!mounted) return;
+    _ticker?.muted = !TickerMode.getValuesNotifier(context).value.enabled;
   }
 
   Camera? _lastBuiltCamera;
@@ -1161,6 +1275,7 @@ class _SceneViewState extends State<SceneView>
     );
     _scene.repaintRequested.removeListener(_onRepaintRequested);
     _pace.cancelTimer();
+    _wake?.cancel();
     _ticker?.dispose();
     _repaint.dispose();
     _elapsed.dispose();
