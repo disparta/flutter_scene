@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 import 'package:vector_math/vector_math.dart';
@@ -318,6 +319,43 @@ class IrradianceFieldBinding {
   /// Width, in cells, of the band the field fades back to the environment
   /// over at the volume boundary.
   static const double boundaryFadeCells = 1.0;
+
+  /// Writes the five `gi_*` vectors irradiance_receiver.glsl reads into
+  /// [out] at [offset], for whichever receiver this binding carries.
+  void writeUniforms(Float32List out, int offset) {
+    out[offset] = placement.spacing.x;
+    out[offset + 1] = placement.spacing.y;
+    out[offset + 2] = placement.spacing.z;
+    out[offset + 3] = intensity;
+    out[offset + 4] = placement.anchor.x;
+    out[offset + 5] = placement.anchor.y;
+    out[offset + 6] = placement.anchor.z;
+    out[offset + 7] = shadowBias;
+    out[offset + 8] = layout.resolution.x;
+    out[offset + 9] = layout.resolution.y;
+    out[offset + 10] = layout.resolution.z;
+    out[offset + 11] = layout.tilesPerRow.toDouble();
+    if (shTexture != null) {
+      // The cheap receiver reads its own texture, which a negative
+      // gi_atlas.x selects. The visibility test does not run.
+      out[offset + 12] = -layout.shSlicesPerRow.toDouble();
+      out[offset + 13] = layout.shBlockHeight.toDouble();
+      out[offset + 14] = 1.0 / layout.shWidth;
+      out[offset + 15] = 1.0 / layout.shHeight;
+      out[offset + 16] = 0.0;
+    } else {
+      out[offset + 12] = layout.irradianceOriginY.toDouble();
+      out[offset + 13] = layout.depthOriginY.toDouble();
+      out[offset + 14] = 1.0 / layout.atlasWidth;
+      out[offset + 15] = 1.0 / layout.atlasHeight;
+      out[offset + 16] = visibility;
+    }
+    // The visibility bias is authored relative to the cell edge, so one
+    // default holds across scene scales.
+    out[offset + 17] = visibilityBias * placement.minCellEdge;
+    out[offset + 18] = placement.maxProbeDistance;
+    out[offset + 19] = boundaryFadeCells;
+  }
 }
 
 /// Wraps a lattice index into its storage slot, the modulo that gives the

@@ -46,8 +46,9 @@ uniform FragInfo {
   highp vec4 camera_forward;
   // Remaining camera basis axes for projecting world-space offsets back to
   // screen UV. camera_right.w carries the sun's angular radius (radians) for
-  // the soft-shadow penumbra; camera_up.w flags the occlusion texture's
-  // indirect-light layout (radiance in rgb, visibility in a).
+  // the soft-shadow penumbra; camera_up.w packs the occlusion texture's
+  // layout: 1 for indirect light (radiance in rgb, visibility in a), plus 2
+  // when it is split into occlusion and irradiance-field panels.
   highp vec4 camera_right;
   highp vec4 camera_up;
   // Rough-transmission atlas. x: available. y: valid band count. zw:

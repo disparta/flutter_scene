@@ -588,14 +588,27 @@ highp vec3 EvaluateAnalyticLight(MaterialInputs material, vec3 light_vector,
 
 #if !defined(FLUTTER_SCENE_SKIP_SSAO) && \
     !defined(FLUTTER_SCENE_NO_SCREEN_SPACE_OCCLUSION)
+// Where [screen_uv] falls in the panel starting at [panel] (0 for occlusion,
+// 0.5 for the irradiance field), kept half a texel inside so a bilinear read
+// never reaches the other panel.
+highp vec2 OcclusionPanelUv(highp vec2 screen_uv, highp float panel) {
+  highp float half_texel = 0.5 / float(textureSize(ssao_texture, 0).x);
+  return vec2(
+      clamp(screen_uv.x * 0.5, half_texel, 0.5 - half_texel) + panel,
+      screen_uv.y);
+}
+
 // Upsamples a reduced-resolution occlusion texture whose ba carry each texel's
 // packed depth. Bilinear weights are scaled by how close each texel's depth
 // lies to this surface's plane, predicted from [view_depth] and its screen
 // derivative [depth_slope]. When no texel lies on the plane, the one closest
 // in depth is used.
+// [field_panel] keeps the reads to the occlusion panel of a texture that
+// also carries the irradiance field.
 vec4 SampleOcclusionBilateral(highp vec2 screen_uv, highp float view_depth,
-                              highp vec2 depth_slope) {
+                              highp vec2 depth_slope, bool field_panel) {
   ivec2 size = textureSize(ssao_texture, 0);
+  if (field_panel) size.x /= 2;
   highp vec2 position = screen_uv * vec2(size) - 0.5;
   highp vec2 base = floor(position);
   highp vec2 fraction = position - base;
@@ -675,6 +688,13 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
   highp vec2 occlusion_depth_slope =
       vec2(dFdx(occlusion_view_depth), dFdy(occlusion_view_depth));
 #endif
+  // camera_up.w packs the occlusion texture's layout: 1 when it carries
+  // gathered indirect light (radiance in rgb, visibility in a), plus 2 when
+  // it is split into two panels with the irradiance field's screen-space
+  // evaluation in the right half.
+  bool ssao_field_panel = frag_info.camera_up.w > 1.5;
+  bool ssao_indirect =
+      frag_info.camera_up.w - (ssao_field_panel ? 2.0 : 0.0) > 0.5;
 #if defined(FLUTTER_SCENE_NO_SCREEN_SPACE_OCCLUSION) && \
     !defined(FLUTTER_SCENE_SKIP_SSAO)
   // Keeps ssao_texture declared (the engine binds it); never taken.
@@ -694,24 +714,26 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
     // same blocked hemisphere twice and over-darkens surfaces with baked AO.
     // The uniforms name the layout the pass produced, so a build without
     // advanced AO still reads an advanced layout's visibility correctly.
-    if (frag_info.ssao_lighting.z < 0.5 && frag_info.camera_up.w < 0.5) {
+    if (frag_info.ssao_lighting.z < 0.5 && !ssao_indirect) {
       ssao_sample = SampleOcclusionBilateral(screen_uv, occlusion_view_depth,
-                                             occlusion_depth_slope);
+                                             occlusion_depth_slope,
+                                             ssao_field_panel);
     } else {
       // TODO(ssao-upsample): the bent normal and indirect light layouts have
       // no free channel for depth, so they upsample bilinearly and blur across
       // silhouettes at half resolution. Once rendering into an array layer is
       // in the Flutter floor, carry depth in a second layer of this sampler
       // and give them the bilateral path.
-      ssao_sample = textureLod(ssao_texture, screen_uv, 0.0);
+      ssao_sample = textureLod(
+          ssao_texture,
+          ssao_field_panel ? OcclusionPanelUv(screen_uv, 0.0) : screen_uv, 0.0);
     }
     // With indirect light active the texture carries radiance in rgb and
     // visibility in a; otherwise visibility rides in r.
-    raw_screen_space_ao =
-        frag_info.camera_up.w > 0.5 ? ssao_sample.a : ssao_sample.r;
+    raw_screen_space_ao = ssao_indirect ? ssao_sample.a : ssao_sample.r;
     occlusion = min(occlusion, raw_screen_space_ao);
 #ifndef FLUTTER_SCENE_NO_ADVANCED_SSAO
-    if (frag_info.ssao_lighting.z > 0.5 && frag_info.camera_up.w < 0.5) {
+    if (frag_info.ssao_lighting.z > 0.5 && !ssao_indirect) {
       // The packed view-space bent normal, rotated into world space with the
       // camera basis the depth prepass rendered from.
       vec3 bent_view = OctDecode(ssao_sample.ba);
@@ -782,7 +804,7 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
   // Screen-space contact shadow for the sun, marched by the occlusion pass.
   // Applies whether or not a shadow map is active, grounding small contacts
   // that shadow-map resolution and bias miss.
-  if (frag_info.ssao_lighting.w > 0.5 && frag_info.camera_up.w < 0.5) {
+  if (frag_info.ssao_lighting.w > 0.5 && !ssao_indirect) {
     sun_contact_shadow = ssao_sample.g;
     shadow = min(shadow, sun_contact_shadow);
   }
@@ -1532,27 +1554,49 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
 #ifndef FLUTTER_SCENE_NO_IRRADIANCE_FIELD
   float gi_coverage = IrradianceFieldCoverage(v_position);
   if (gi_coverage > 0.0) {
-    // A uniform branch rather than a select, so only one receiver runs.
     highp vec3 gi;
-#ifdef FLUTTER_SCENE_PHYSICAL_DIFFUSE_TRANSMISSION
-    highp vec3 gi_back;
+    bool gi_from_screen = false;
+#if !defined(FLUTTER_SCENE_SKIP_SSAO) && \
+    !defined(FLUTTER_SCENE_NO_SCREEN_SPACE_OCCLUSION)
+    // The field was already evaluated at the depth prepass's surface, so an
+    // opaque fragment reads that instead of the probes. The value is
+    // premultiplied by a validity flag: dividing by it keeps a read that
+    // straddles a silhouette from mixing in the background's zero, and a
+    // fragment the prepass did not cover at all keeps the environment.
+    // Surfaces that skip the occlusion chain (translucent ones, which the
+    // prepass does not draw) read the probes below.
+    if (ssao_field_panel && frag_info.ssao_params.x > 0.5) {
+      highp vec4 screen_gi = textureLod(
+          ssao_texture,
+          OcclusionPanelUv(gl_FragCoord.xy * frag_info.ssao_params.zw, 0.5),
+          0.0);
+      gi = mix(irradiance, screen_gi.rgb / max(screen_gi.a, 1e-3),
+               smoothstep(0.0, 0.25, screen_gi.a));
+      gi_from_screen = true;
+    }
 #endif
-    if (IrradianceFieldUsesSh()) {
-      gi = SampleIrradianceFieldSh(v_position, normal, camera_normal);
-#ifdef FLUTTER_SCENE_PHYSICAL_DIFFUSE_TRANSMISSION
-      gi_back = SampleIrradianceFieldSh(v_position, -normal, camera_normal);
-#endif
-    } else {
-      gi = SampleIrradianceField(v_position, normal, camera_normal);
-#ifdef FLUTTER_SCENE_PHYSICAL_DIFFUSE_TRANSMISSION
-      // TODO(gi-transmission): the transmitted direction repeats the whole
-      // eight-tap cage. The weights only depend on the normal through the
-      // wrap term, so one pass could return both lobes.
-      gi_back = SampleIrradianceField(v_position, -normal, camera_normal);
-#endif
+    // Uniform branches rather than selects, so only one receiver runs.
+    if (!gi_from_screen) {
+      if (IrradianceFieldUsesSh()) {
+        gi = SampleIrradianceFieldSh(v_position, normal, camera_normal);
+      } else {
+        gi = SampleIrradianceField(v_position, normal, camera_normal);
+      }
     }
     irradiance = mix(irradiance, gi, gi_coverage);
 #ifdef FLUTTER_SCENE_PHYSICAL_DIFFUSE_TRANSMISSION
+    // TODO(gi-transmission): the transmitted direction repeats the whole
+    // eight-tap cage. The weights only depend on the normal through the wrap
+    // term, so one pass could return both lobes.
+    //
+    // The screen-space evaluation holds the front lobe only, so the back lobe
+    // always reads the probes.
+    highp vec3 gi_back;
+    if (IrradianceFieldUsesSh()) {
+      gi_back = SampleIrradianceFieldSh(v_position, -normal, camera_normal);
+    } else {
+      gi_back = SampleIrradianceField(v_position, -normal, camera_normal);
+    }
     transmitted_irradiance = mix(transmitted_irradiance, gi_back, gi_coverage);
 #endif
   }
@@ -1684,7 +1728,7 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
   // Screen-space bounce: the occlusion pass's gathered radiance lights the
   // diffuse lobe. Its own bitfield already resolved visibility, so only the
   // baked occlusion map applies.
-  if (frag_info.camera_up.w > 0.5) {
+  if (ssao_indirect) {
     ambient += ssao_sample.rgb * diffuse_color * material.occlusion;
   }
 #endif

@@ -12,7 +12,6 @@ import 'package:scene3d/src/material/physically_based_material.dart'
     show TextureTransform;
 import 'package:scene3d/src/render/custom_render_pass.dart';
 import 'package:scene3d/src/render/frame_transients.dart';
-import 'package:scene3d/src/render/irradiance_field.dart';
 import 'package:scene3d/src/render/uniform_slots.dart';
 
 /// Packs the engine lighting half of the shared `FragInfo` uniform block and
@@ -260,10 +259,13 @@ class EngineLightingUniforms {
         ? lighting.environmentBlend.clamp(0.0, 1.0)
         : 0.0;
     fragInfo[161] = light?.shadowAmbientStrength.clamp(0.0, 1.0) ?? 0.0;
-    // camera_up.w flags the occlusion texture's indirect-light layout
-    // (radiance in rgb, visibility in a). radiance_blend.zw are the per-draw
-    // punctual light slice, so they cannot carry frame flags.
-    fragInfo[31] = lighting.ssaoIndirectLight ? 1.0 : 0.0;
+    // camera_up.w packs the occlusion texture's layout: 1 for indirect light
+    // (radiance in rgb, visibility in a), plus 2 when the texture is split
+    // into an occlusion panel and an irradiance-field panel. radiance_blend.zw
+    // are the per-draw punctual light slice, so they cannot carry frame flags.
+    fragInfo[31] =
+        (lighting.ssaoIndirectLight ? 1.0 : 0.0) +
+        (lighting.ssaoFieldPanel ? 2.0 : 0.0);
     // ssao_lighting at [164..167]: x is the fraction of screen-space
     // occlusion applied to analytic direct lights, y the multi-bounce
     // amount, z whether the occlusion texture's ba carry a packed bent
@@ -293,40 +295,7 @@ class EngineLightingUniforms {
         fragInfo[i] = 0.0;
       }
     } else {
-      final placement = field.placement;
-      final layout = field.layout;
-      fragInfo[gi] = placement.spacing.x;
-      fragInfo[gi + 1] = placement.spacing.y;
-      fragInfo[gi + 2] = placement.spacing.z;
-      fragInfo[gi + 3] = field.intensity;
-      fragInfo[gi + 4] = placement.anchor.x;
-      fragInfo[gi + 5] = placement.anchor.y;
-      fragInfo[gi + 6] = placement.anchor.z;
-      fragInfo[gi + 7] = field.shadowBias;
-      fragInfo[gi + 8] = layout.resolution.x;
-      fragInfo[gi + 9] = layout.resolution.y;
-      fragInfo[gi + 10] = layout.resolution.z;
-      fragInfo[gi + 11] = layout.tilesPerRow.toDouble();
-      if (field.shTexture != null) {
-        // The cheap receiver reads its own texture, which a negative
-        // gi_atlas.x selects. The visibility test does not run.
-        fragInfo[gi + 12] = -layout.shSlicesPerRow.toDouble();
-        fragInfo[gi + 13] = layout.shBlockHeight.toDouble();
-        fragInfo[gi + 14] = 1.0 / layout.shWidth;
-        fragInfo[gi + 15] = 1.0 / layout.shHeight;
-        fragInfo[gi + 16] = 0.0;
-      } else {
-        fragInfo[gi + 12] = layout.irradianceOriginY.toDouble();
-        fragInfo[gi + 13] = layout.depthOriginY.toDouble();
-        fragInfo[gi + 14] = 1.0 / layout.atlasWidth;
-        fragInfo[gi + 15] = 1.0 / layout.atlasHeight;
-        fragInfo[gi + 16] = field.visibility;
-      }
-      // The visibility bias is authored relative to the cell edge, so one
-      // default holds across scene scales.
-      fragInfo[gi + 17] = field.visibilityBias * placement.minCellEdge;
-      fragInfo[gi + 18] = placement.maxProbeDistance;
-      fragInfo[gi + 19] = IrradianceFieldBinding.boundaryFadeCells;
+      field.writeUniforms(fragInfo, gi);
     }
     // punctual_dims [8..10] (the first unused diffuse-SH vec4 slot): the
     // dimensions the shader needs to normalize its punctual-light fetches.

@@ -8,9 +8,10 @@
 // and no early return, which is what keeps the ANGLE and FXC translation
 // paths safe.
 //
-// Requires the FragInfo block, the `irradiance_field` sampler, and
-// irradiance_field.glsl. Reads use an explicit level, which is identical on
-// the single-level atlas and lets a compute stage include this too.
+// Requires a uniform block instance named `frag_info` carrying the five
+// `gi_*` vectors, the `irradiance_field` sampler, and irradiance_field.glsl.
+// Reads use an explicit level, which is identical on the single-level atlas
+// and lets a compute stage include this too.
 
 // Weights below this are crushed rather than cut, suppressing contributions
 // too small to matter without introducing a hard boundary.
@@ -24,8 +25,11 @@ const float kProbeVisibilityFloor = 0.05;
 // One cage probe's contribution, premultiplied by its weight in rgb with the
 // weight itself in alpha. Single return; a probe outside the volume falls out
 // as a zero rather than an early exit.
+// [direction_oct] is [direction] octahedral-encoded, the same for all eight
+// taps and so encoded once by the caller.
 highp vec4 IrradianceCageTap(vec3 offset, highp vec3 base_lattice, vec3 alpha,
-                             highp vec3 biased_position, vec3 direction) {
+                             highp vec3 biased_position, vec3 direction,
+                             vec2 direction_oct) {
   highp vec3 counts = frag_info.gi_counts.xyz;
   highp vec3 lattice = base_lattice + offset;
   // TODO(gi-far-origin): subtract anchor on CPU and upload relative lattice
@@ -62,7 +66,8 @@ highp vec4 IrradianceCageTap(vec3 offset, highp vec3 base_lattice, vec3 alpha,
 
   // The +0.2 floor is load-bearing. Without it a receiver whose whole cage
   // faces away has no contribution left and goes black.
-  float weight = pow(dot(probe_direction, direction) * 0.5 + 0.5, 2.0) + 0.2;
+  float wrap = dot(probe_direction, direction) * 0.5 + 0.5;
+  float weight = wrap * wrap + 0.2;
 
   if (frag_info.gi_visibility.x > 0.0) {
     highp vec2 depth_tile = ProbeTileOrigin(index, frag_info.gi_counts.w,
@@ -99,8 +104,8 @@ highp vec4 IrradianceCageTap(vec3 offset, highp vec3 base_lattice, vec3 alpha,
                       kProbeIrradianceTile);
   highp vec3 irradiance =
       textureLod(irradiance_field,
-                 ProbeAtlasUv(direction, irradiance_tile,
-                              kProbeIrradianceInterior, inverse_atlas),
+                 ProbeAtlasUvFromOct(direction_oct, irradiance_tile,
+                                     kProbeIrradianceInterior, inverse_atlas),
                  0.0)
           .rgb;
   return vec4(max(irradiance, vec3(0.0)) * weight, weight);
@@ -132,24 +137,25 @@ highp vec3 SampleIrradianceField(highp vec3 world_position, vec3 direction,
   highp vec3 lattice = biased_position / spacing;
   highp vec3 base = floor(lattice);
   vec3 alpha = clamp(lattice - base, 0.0, 1.0);
+  vec2 direction_oct = ProbeOctEncode(direction);
 
   highp vec4 total =
       IrradianceCageTap(vec3(0.0, 0.0, 0.0), base, alpha, biased_position,
-                        direction) +
+                        direction, direction_oct) +
       IrradianceCageTap(vec3(1.0, 0.0, 0.0), base, alpha, biased_position,
-                        direction) +
+                        direction, direction_oct) +
       IrradianceCageTap(vec3(0.0, 1.0, 0.0), base, alpha, biased_position,
-                        direction) +
+                        direction, direction_oct) +
       IrradianceCageTap(vec3(1.0, 1.0, 0.0), base, alpha, biased_position,
-                        direction) +
+                        direction, direction_oct) +
       IrradianceCageTap(vec3(0.0, 0.0, 1.0), base, alpha, biased_position,
-                        direction) +
+                        direction, direction_oct) +
       IrradianceCageTap(vec3(1.0, 0.0, 1.0), base, alpha, biased_position,
-                        direction) +
+                        direction, direction_oct) +
       IrradianceCageTap(vec3(0.0, 1.0, 1.0), base, alpha, biased_position,
-                        direction) +
+                        direction, direction_oct) +
       IrradianceCageTap(vec3(1.0, 1.0, 1.0), base, alpha, biased_position,
-                        direction);
+                        direction, direction_oct);
 
   highp vec3 result = total.a > 1e-6 ? total.rgb / total.a : vec3(0.0);
   return result * frag_info.gi_grid.w;

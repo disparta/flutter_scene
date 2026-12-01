@@ -160,6 +160,33 @@ class GlobalIlluminationSettings {
   /// downsample. No effect under the traced feed, which reads no prepass.
   bool reducedPrepass = false;
 
+  /// Evaluates the field once per pixel of the depth prepass and has opaque
+  /// surfaces read that result, instead of every shaded fragment reading the
+  /// probes around it. Evaluates whichever [receiver] is in effect, so it can
+  /// give the full one at a fraction of its cost.
+  ///
+  /// With a half-size prepass ([reducedPrepass] with half-resolution ambient
+  /// occlusion) this is a quarter of the lookups before overdraw is counted.
+  /// The field is smooth at the scale of a pixel, so the loss is small:
+  /// bounce light follows the interpolated vertex normal rather than a normal
+  /// map, and a fragment within a pixel of a silhouette can pick up its
+  /// neighbour's value. Translucent surfaces, which the prepass does not
+  /// draw, and shaders built without ambient occlusion keep the per-fragment
+  /// lookup. Forces the depth prepass on under the traced feed.
+  bool get screenSpaceReceiver => _screenSpaceReceiver;
+  bool _screenSpaceReceiver = false;
+  set screenSpaceReceiver(bool value) {
+    // The result shares the occlusion texture.
+    markSceneEntryPoint(SceneEntryPoint.ambientOcclusion);
+    _screenSpaceReceiver = value;
+  }
+
+  /// Sets [screenSpaceReceiver] for settings the engine applies itself, which
+  /// does not tell the build the app turns this on.
+  @internal
+  void setScreenSpaceReceiverUnmarked(bool value) =>
+      _screenSpaceReceiver = value;
+
   /// Freezes injection so the field holds whatever a bake left in it,
   /// costing nothing per frame beyond the receiver. Ignored when the field
   /// has no bake.

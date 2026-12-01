@@ -1751,6 +1751,7 @@ class Lighting {
     this.ssaoBentNormals = false,
     this.ssaoContactShadows = false,
     this.ssaoIndirectLight = false,
+    this.ssaoFieldPanel = false,
     this.viewportSize = Size2D.zero,
     this.fog,
     this.sceneDepthLinear,
@@ -1961,6 +1962,10 @@ class Lighting {
   /// Whether [ssaoMap] carries gathered indirect radiance in rgb with the
   /// visibility in a (instead of visibility in r).
   final bool ssaoIndirectLight;
+
+  /// Whether [ssaoMap] is split into two panels, occlusion on the left and
+  /// the irradiance field's screen-space evaluation on the right.
+  final bool ssaoFieldPanel;
 
   /// The color-pass render-target size, which maps `gl_FragCoord` into the
   /// occlusion texture's UV and into the screen UV a material samples its

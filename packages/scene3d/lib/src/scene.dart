@@ -5952,6 +5952,9 @@ base class Scene implements SceneGraph {
     // the previous frame's lit color, so it forces both on. The traced feed
     // reads neither.
     final wantScreenSpaceIrradiance = wantIrradianceField && !tracedIrradiance;
+    // Evaluating the field in screen space reads the prepass' normals too.
+    final wantIrradianceScreen =
+        wantIrradianceField && globalIllumination.screenSpaceReceiver;
     // Under an update interval the field is solved on every Nth frame. The
     // frames between skip the feed, the blend, the filter and the color copy;
     // the frame before a solve takes the copy that solve gathers.
@@ -5984,6 +5987,7 @@ base class Scene implements SceneGraph {
         wantCustomNormals ||
         wantSsr ||
         wantScreenSpaceIrradiance ||
+        wantIrradianceScreen ||
         enableTaa ||
         ambientOcclusion.enabled ||
         wantContactShadows ||
@@ -6084,7 +6088,8 @@ base class Scene implements SceneGraph {
                 wantSsr ||
                 wantIndirectLight ||
                 wantCustomNormals ||
-                wantScreenSpaceIrradiance,
+                wantScreenSpaceIrradiance ||
+                wantIrradianceScreen,
             writeVelocity: wantVelocity,
             // The translucent depth patch depth-tests against this
             // attachment. Storing it (a non-transient attachment plus store
@@ -6211,6 +6216,18 @@ base class Scene implements SceneGraph {
           traced: tracedIrradiance,
           solveDue: irradianceSolveDue,
         );
+        if (irradianceBinding != null && wantIrradianceScreen) {
+          graph.addPass(
+            IrradianceScreenPass(
+              field: irradianceBinding,
+              projection: projection,
+              cameraPosition: camera.position.clone(),
+              cameraRight: cameraRight,
+              cameraUp: cameraUp,
+              cameraForward: cameraForward,
+            ),
+          );
+        }
       }
     }
     // Split custom effects up front so ScenePass knows whether direct-to-LDR
