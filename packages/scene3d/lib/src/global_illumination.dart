@@ -140,6 +140,26 @@ class GlobalIlluminationSettings {
   // way Babylon's IBL shadow remanence does.
   bool updateWhenIdleOnly = false;
 
+  /// Solves the field (injection, blend, filter) on every Nth frame only,
+  /// and holds it in between. `1` solves every frame.
+  ///
+  /// The probes' history already blends by elapsed time, so a longer
+  /// interval converges at the same speed from proportionally fewer samples;
+  /// lighting that moves slowly (a sun crossing the sky) loses nothing
+  /// visible at a handful of solves a second. The frames in between pay
+  /// the receiver and the depth prepass: no injection, blend or filter, and
+  /// no scene color copy. The field is solved every frame while it fills
+  /// after a reset. [probeUpdateBudget] instead spreads each solve over the
+  /// frames, a share of the probes on every one.
+  int updateInterval = 1;
+
+  /// Lets the depth prepass keep ambient occlusion's reduced size while the
+  /// field is on, instead of forcing it to full resolution. Each probe reads
+  /// a fixed number of screen samples, so the screen-space feed loses nothing
+  /// to a half-size prepass, which also saves ambient occlusion its depth
+  /// downsample. No effect under the traced feed, which reads no prepass.
+  bool reducedPrepass = false;
+
   /// Freezes injection so the field holds whatever a bake left in it,
   /// costing nothing per frame beyond the receiver. Ignored when the field
   /// has no bake.

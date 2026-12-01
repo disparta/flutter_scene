@@ -37,6 +37,9 @@ class IrradianceFieldState {
   gpu.Texture? _sampleGeometry;
   gpu.Texture? _sampleRadiance;
   gpu.Texture? _shTexture;
+
+  /// Whether the spherical-harmonic texture holds [sampledAtlas] as it is.
+  bool shCurrent = false;
   int _sampleFrame = 0;
 
   bool _historyIsA = true;
@@ -74,6 +77,10 @@ class IrradianceFieldState {
 
   gpu.Texture get _writeHistory => _historyIsA ? _historyB! : _historyA!;
   gpu.Texture get _readHistory => _historyIsA ? _historyA! : _historyB!;
+
+  /// Whether the field has nothing usable yet, or was told to refill: it
+  /// has to be solved this frame whatever the update interval says.
+  bool get needsFill => _resetPending || _sampled == null;
 
   /// Discards the accumulated field so it refills from scratch. Every probe
   /// blends at zero retention on the next update instead of lerping up from
@@ -219,6 +226,7 @@ class IrradianceFieldState {
     _sampleGeometry = null;
     _sampleRadiance = null;
     _shTexture = null;
+    shCurrent = false;
   }
 
   void _allocate(IrradianceFieldLayout layout) {

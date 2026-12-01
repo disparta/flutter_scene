@@ -5952,8 +5952,23 @@ base class Scene implements SceneGraph {
     // the previous frame's lit color, so it forces both on. The traced feed
     // reads neither.
     final wantScreenSpaceIrradiance = wantIrradianceField && !tracedIrradiance;
-    final wantSceneColorHistory =
-        wantIndirectLight || wantScreenSpaceIrradiance;
+    // Under an update interval the field is solved on every Nth frame. The
+    // frames between skip the feed, the blend, the filter and the color copy;
+    // the frame before a solve takes the copy that solve gathers.
+    var irradianceSolveDue = wantIrradianceField;
+    var irradianceCaptureDue = wantScreenSpaceIrradiance;
+    if (wantIrradianceField && !_inWarmUp) {
+      final interval = globalIllumination.updateInterval;
+      if (interval > 1 && !_irradianceField.needsFill) {
+        final tick = _irradianceTick % interval;
+        irradianceSolveDue = tick == 0;
+        irradianceCaptureDue =
+            wantScreenSpaceIrradiance &&
+            (tick == interval - 1 || _ssgiHistoryColor == null);
+      }
+      _irradianceTick++;
+    }
+    final wantSceneColorHistory = wantIndirectLight || irradianceCaptureDue;
     // The occlusion texture's channels carry radiance while indirect light
     // is on, so the contact-shadow term has nowhere to ride.
     // TODO(sampler-budget): lift this exclusivity with a dedicated sampler
@@ -6045,7 +6060,8 @@ base class Scene implements SceneGraph {
                 !wantVelocity &&
                 !wantSsr &&
                 !wantCustomNormals &&
-                !wantScreenSpaceIrradiance &&
+                !(wantScreenSpaceIrradiance &&
+                    !globalIllumination.reducedPrepass) &&
                 !bindSceneDepth &&
                 outputDepth == null)
             ? ambientOcclusionTargetSize(pixelSize, ambientOcclusion)
@@ -6061,6 +6077,9 @@ base class Scene implements SceneGraph {
             cameraForward: cameraForward,
             farDepth: projection.far,
             layerMask: view.layerMask,
+            // The field reads the normals on the frames it is solved, but
+            // they are written on every frame: a prepass that changed format
+            // from frame to frame would allocate its target each time.
             writeNormals:
                 wantSsr ||
                 wantIndirectLight ||
@@ -6190,6 +6209,7 @@ base class Scene implements SceneGraph {
           projection: projection,
           environmentMap: environmentMap,
           traced: tracedIrradiance,
+          solveDue: irradianceSolveDue,
         );
       }
     }
@@ -6885,18 +6905,24 @@ base class Scene implements SceneGraph {
     required ProjectionParams projection,
     required EnvironmentMap environmentMap,
     required bool traced,
+    required bool solveDue,
   }) {
     final settings = globalIllumination;
     final (center, extents, resolution) = _planIrradianceVolume(
       settings,
       camera,
     );
-    if (!_irradianceField.update(
-      settings: settings,
-      center: center,
-      extents: extents,
-      resolution: resolution,
-    )) {
+    // Between solves the field stays where its contents were written: moving
+    // the lattice without a blend to scroll the history would bind probes to
+    // lighting gathered somewhere else.
+    final hold = !solveDue && !_irradianceField.needsFill;
+    if (!hold &&
+        !_irradianceField.update(
+          settings: settings,
+          center: center,
+          extents: extents,
+          resolution: resolution,
+        )) {
       return null;
     }
 
@@ -6909,8 +6935,9 @@ base class Scene implements SceneGraph {
         (_irradianceCameraForward! - cameraForward).length2 > 1e-10;
     _irradianceCameraPosition = camera.position.clone();
     _irradianceCameraForward = cameraForward.clone();
-    final solve =
+    final runs =
         !settings.bakeOnly && !(settings.updateWhenIdleOnly && cameraMoved);
+    final solve = !hold && runs;
     final quality = resolveIrradianceFieldQuality(
       settings: settings,
       automaticSh: automaticReceiverUsesSh(
@@ -6918,14 +6945,19 @@ base class Scene implements SceneGraph {
         platformDefault: renderQuality.tier == null,
       ),
       probeCount: _irradianceField.layout!.probeCount,
-      solving: solve,
+      solving: runs,
       adaptiveSteps: renderQuality.adaptive
           ? _adaptiveQuality.globalIlluminationSteps
           : 0,
     );
     _irradianceAdaptiveSteps = quality.adaptiveSteps;
     _irradianceField.probeUpdateBudget = quality.probeUpdateBudget;
-    _irradianceField.frameSeconds = _lastTickSeconds;
+    // The blend's retention follows the time since the last one.
+    _irradianceHeldSeconds += _lastTickSeconds;
+    _irradianceField.frameSeconds = hold
+        ? _lastTickSeconds
+        : _irradianceHeldSeconds;
+    if (!hold) _irradianceHeldSeconds = 0;
 
     if (solve) {
       final shStrip = _crossfadeEnvironment == null || _crossfadeBlend <= 0.0
@@ -6984,7 +7016,12 @@ base class Scene implements SceneGraph {
     final atlas = _irradianceField.sampledAtlas;
     if (atlas == null) return null;
     final sh = quality.sphericalHarmonics;
-    if (sh) graph.addPass(IrradianceShPass(state: _irradianceField));
+    // A held atlas was reduced on the frame that solved it, unless the
+    // receiver changed since.
+    if (sh && !(hold && _irradianceField.shCurrent)) {
+      graph.addPass(IrradianceShPass(state: _irradianceField));
+    }
+    _irradianceField.shCurrent = sh || (hold && _irradianceField.shCurrent);
     return IrradianceFieldBinding(
       atlas: atlas,
       shTexture: sh ? _irradianceField.ensureShTexture() : null,
@@ -6997,6 +7034,8 @@ base class Scene implements SceneGraph {
     );
   }
 
+  int _irradianceTick = 0;
+  double _irradianceHeldSeconds = 0;
   Vector3? _irradianceCameraPosition;
   Vector3? _irradianceCameraForward;
   IrradianceVolumeComponent? _activeIrradianceVolume;
