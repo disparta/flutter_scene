@@ -224,6 +224,16 @@ class BloomSettings {
   /// however intense, keeps its full bloom.
   bool fireflySuppression = true;
 
+  /// Reads the scene color one 2x2 pixel group at a time, instead of every
+  /// pixel on its own, when picking what blooms.
+  ///
+  /// A quarter of the texture reads in bloom's most expensive pass, whose
+  /// cost grows with the render size. The threshold, [highlight] and
+  /// [fireflySuppression] then weigh a group's average, so a single bright
+  /// pixel blooms about as much as its group does: a lone glint barely above
+  /// [threshold] fades out, and a very bright one blooms less.
+  bool groupedPrefilter = false;
+
   /// The render size, in pixels along its larger side, that the blur's spread
   /// is measured against. Null measures each view against its own size, so
   /// the bloom covers the same fraction of whatever the view draws.

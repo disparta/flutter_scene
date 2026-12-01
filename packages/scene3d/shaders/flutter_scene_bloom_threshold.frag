@@ -14,7 +14,9 @@
 uniform BloomThresholdInfo {
   float threshold;
   float knee;
-  // 0 for a plain box average (the second stage of a two-stage prefilter).
+  // 0 for a plain box average (the second stage of a two-stage prefilter), 1
+  // to threshold every source texel, 2 to threshold one bilinear tap per
+  // aligned 2x2 group.
   float apply_threshold;
   // Firefly suppression (0 = off): within each aligned 2x2 group of source
   // texels, a tap is weighted by 1 / (1 + luminance / this scale), so an
@@ -138,6 +140,46 @@ vec3 ThresholdBox(vec2 lo, vec2 size) {
   return sum / (threshold_info.footprint.x * threshold_info.footprint.y);
 }
 
+// ThresholdBox with one bilinear tap per group, at the corner its four texels
+// share, so the box costs a quarter of the fetches. The threshold and the
+// firefly weight see the group's average, and a group the box only partly
+// covers counts by its covered area. Without a threshold and a
+// firefly weight this is the box average.
+vec3 ThresholdGroups(vec2 lo, vec2 size) {
+  vec2 hi = lo + threshold_info.footprint;
+  vec2 first_group = floor(floor(lo) * 0.5);
+  ivec2 groups = ivec2(floor((ceil(hi) - 1.0) * 0.5) - first_group) + 1;
+  float scale = threshold_info.firefly_scale;
+  vec3 sum = vec3(0.0);
+  float weight_sum = 0.0;
+  float coverage_sum = 0.0;
+  for (int gy = 0; gy < kMaxGroups; gy++) {
+    if (gy >= groups.y) {
+      break;
+    }
+    for (int gx = 0; gx < kMaxGroups; gx++) {
+      if (gx >= groups.x) {
+        break;
+      }
+      vec2 t = (first_group + vec2(float(gx), float(gy))) * 2.0;
+      vec2 covered = max(min(hi, t + 2.0) - max(lo, t), vec2(0.0));
+      float coverage = covered.x * covered.y;
+      vec3 tap = Threshold((t + 1.0) / size);
+      float weight = coverage;
+      if (scale > 0.0) {
+        weight /= 1.0 + dot(tap, vec3(0.2126, 0.7152, 0.0722)) / scale;
+      }
+      sum += tap * weight;
+      weight_sum += weight;
+      coverage_sum += coverage;
+    }
+  }
+  if (weight_sum > 0.0) {
+    sum *= coverage_sum / weight_sum;
+  }
+  return sum / (threshold_info.footprint.x * threshold_info.footprint.y);
+}
+
 void main() {
   vec2 size = threshold_info.source_size;
   vec2 footprint = threshold_info.footprint;
@@ -145,6 +187,8 @@ void main() {
   if (threshold_info.apply_threshold < 0.5) {
     // Snap interpolation roundoff back to the integer source boundary.
     frag_color = vec4(ReduceBox(floor(lo + 0.5), size, footprint), 1.0);
+  } else if (threshold_info.apply_threshold > 1.5) {
+    frag_color = vec4(ThresholdGroups(lo, size), 1.0);
   } else {
     frag_color = vec4(ThresholdBox(lo, size), 1.0);
   }

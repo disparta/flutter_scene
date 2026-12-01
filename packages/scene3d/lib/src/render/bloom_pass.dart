@@ -446,7 +446,11 @@ class BloomPass extends RenderGraphPass {
     final info = Float32List(12)
       ..[0] = _settings.threshold
       ..[1] = knee
-      ..[2] = threshold ? 1.0 : 0.0
+      ..[2] = !threshold
+          ? 0.0
+          : _settings.groupedPrefilter
+          ? 2.0
+          : 1.0
       ..[3] = _settings.fireflySuppression ? bloomFireflyScale : 0.0
       ..[4] = source.width / targetSize.width
       ..[5] = source.height / targetSize.height
