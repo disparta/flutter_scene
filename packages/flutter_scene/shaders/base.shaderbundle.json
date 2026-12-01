@@ -343,6 +343,10 @@
     "type": "fragment",
     "file": "shaders/flutter_scene_irradiance_filter.frag"
   },
+  "IrradianceScreenFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_irradiance_screen.frag"
+  },
   "IrradianceStripFragment": {
     "type": "fragment",
     "file": "shaders/flutter_scene_irradiance_strip.frag"

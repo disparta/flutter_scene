@@ -7,6 +7,7 @@ import 'package:flutter_scene/src/gpu/render_pass_compat.dart';
 
 import 'package:flutter_scene/src/ambient_occlusion.dart';
 import 'package:flutter_scene/src/render/depth_prepass.dart';
+import 'package:flutter_scene/src/render/irradiance_field.dart';
 import 'package:flutter_scene/src/render/projection_params.dart';
 import 'package:flutter_scene/src/render/scene_pass.dart'
     show kSceneColorBlackboardKey;
@@ -22,6 +23,12 @@ import 'package:flutter_scene/src/render/uniform_slots.dart';
 /// final ambient-occlusion texture (occlusion factor in `.r`, 1 =
 /// unoccluded). The scene pass reads it to modulate indirect lighting.
 const String kSsaoTextureBlackboardKey = 'ssao_texture';
+
+/// Render-graph blackboard key [IrradianceScreenPass] sets to `true` when the
+/// texture under [kSsaoTextureBlackboardKey] is split into two panels:
+/// occlusion on the left, the irradiance field evaluated in screen space on
+/// the right.
+const String kSsaoFieldPanelBlackboardKey = 'ssao_field_panel';
 
 // Intermediate key: the raw (unblurred) occlusion [SsaoPass] hands to
 // [SsaoBlurPass].
@@ -479,6 +486,141 @@ class SsaoBlurPass extends RenderGraphPass {
     context.texturePool.releaseScoped(horizontal);
 
     context.blackboard.set(kSsaoTextureBlackboardKey, blurred);
+  }
+}
+
+/// Evaluates the irradiance field at every pixel of the depth prepass and
+/// publishes it beside the occlusion, in one texture, for the lit shader to
+/// read through its occlusion sampler.
+///
+/// Replaces the texture under [kSsaoTextureBlackboardKey] with one twice as
+/// wide: the occlusion chain's output (or white, when the chain is off) in
+/// the left half and the field in the right. See
+/// `flutter_scene_irradiance_screen.frag`.
+class IrradianceScreenPass extends RenderGraphPass {
+  IrradianceScreenPass({
+    required this.field,
+    required this.projection,
+    required this.cameraPosition,
+    required this.cameraRight,
+    required this.cameraUp,
+    required this.cameraForward,
+  });
+
+  final IrradianceFieldBinding field;
+  final ProjectionParams projection;
+  final Vector3 cameraPosition;
+  final Vector3 cameraRight;
+  final Vector3 cameraUp;
+  final Vector3 cameraForward;
+
+  static final gpu.Shader _vertexShader =
+      baseShaderLibrary['FullscreenVertex']!;
+  static final gpu.Shader _fragmentShader =
+      baseShaderLibrary['IrradianceScreenFragment']!;
+
+  @override
+  String get name => 'IrradianceScreenPass';
+
+  @override
+  void execute(RenderGraphContext context) {
+    final depthNormal = context.blackboard.get<gpu.Texture>(
+      kLinearDepthBlackboardKey,
+    );
+    if (depthNormal == null) return;
+    final occlusion = context.blackboard.get<gpu.Texture>(
+      kSsaoTextureBlackboardKey,
+    );
+    // One panel per occlusion texel, so the lit shader's two reads share a
+    // footprint; without a chain the prepass sets the size.
+    final panelWidth = occlusion?.width ?? depthNormal.width;
+    final panelHeight = occlusion?.height ?? depthNormal.height;
+
+    final target = context.texturePool.acquireScoped(
+      TransientTextureDescriptor.color(
+        width: panelWidth * 2,
+        height: panelHeight,
+        format: gpu.PixelFormat.r16g16b16a16Float,
+        debugName: 'ssao_field_panels',
+      ),
+    );
+    final commandBuffer = gpu.gpuContext.createCommandBuffer();
+    final renderPass = commandBuffer.createRenderPass(
+      gpu.RenderTarget.singleColor(gpu.ColorAttachment(texture: target)),
+    );
+    renderPass.bindPipeline(resolvePipeline(_vertexShader, _fragmentShader));
+    renderPass.setColorBlendEnable(false);
+    bindVertexBufferCompat(renderPass, _fullscreenQuad(), 6);
+
+    // Must match the ScreenFieldInfo layout in
+    // flutter_scene_irradiance_screen.frag; the five field vectors repeat
+    // the lit shader's packing in EngineLighting.
+    final placement = field.placement;
+    final layout = field.layout;
+    final info = Float32List(40)
+      ..[0] = projection.scaleX
+      ..[1] = projection.scaleY
+      ..[2] = projection.far
+      ..[4] = cameraPosition.x
+      ..[5] = cameraPosition.y
+      ..[6] = cameraPosition.z
+      ..[8] = cameraRight.x
+      ..[9] = cameraRight.y
+      ..[10] = cameraRight.z
+      ..[11] = projection.offsetX
+      ..[12] = cameraUp.x
+      ..[13] = cameraUp.y
+      ..[14] = cameraUp.z
+      ..[15] = projection.offsetY
+      ..[16] = cameraForward.x
+      ..[17] = cameraForward.y
+      ..[18] = cameraForward.z
+      ..[19] = projection.orthographicFlag
+      ..[20] = placement.spacing.x
+      ..[21] = placement.spacing.y
+      ..[22] = placement.spacing.z
+      ..[23] = field.intensity
+      ..[24] = placement.anchor.x
+      ..[25] = placement.anchor.y
+      ..[26] = placement.anchor.z
+      ..[27] = field.shadowBias
+      ..[28] = layout.resolution.x
+      ..[29] = layout.resolution.y
+      ..[30] = layout.resolution.z
+      ..[31] = layout.tilesPerRow.toDouble()
+      ..[32] = layout.irradianceOriginY.toDouble()
+      ..[33] = layout.depthOriginY.toDouble()
+      ..[34] = 1.0 / layout.atlasWidth
+      ..[35] = 1.0 / layout.atlasHeight
+      ..[36] = field.visibility
+      ..[37] = field.visibilityBias * placement.minCellEdge
+      ..[38] = placement.maxProbeDistance
+      ..[39] = IrradianceFieldBinding.boundaryFadeCells;
+    renderPass.bindUniform(
+      _fragmentShader.cachedUniformSlot('ScreenFieldInfo'),
+      context.transientsBuffer.emplace(ByteData.sublistView(info)),
+    );
+    renderPass.bindTexture(
+      _fragmentShader.cachedUniformSlot('linear_depth_normal'),
+      depthNormal,
+      sampler: _nearestClamp,
+    );
+    renderPass.bindTexture(
+      _fragmentShader.cachedUniformSlot('irradiance_field'),
+      field.atlas,
+      sampler: _linearClamp,
+    );
+    renderPass.bindTexture(
+      _fragmentShader.cachedUniformSlot('occlusion'),
+      occlusion ?? Material.getWhitePlaceholderTexture(),
+      sampler: _nearestClamp,
+    );
+    drawCompat(renderPass, 6);
+    rendererSubmissions.submit(commandBuffer);
+
+    if (occlusion != null) context.texturePool.releaseScoped(occlusion);
+    context.blackboard.set(kSsaoTextureBlackboardKey, target);
+    context.blackboard.set(kSsaoFieldPanelBlackboardKey, true);
   }
 }
 

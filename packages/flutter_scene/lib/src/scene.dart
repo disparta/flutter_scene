@@ -4653,6 +4653,19 @@ base class Scene implements SceneGraph {
           environmentMap: environmentMap,
           solveDue: irradianceSolveDue,
         );
+        if (irradianceBinding != null &&
+            globalIllumination.screenSpaceReceiver) {
+          graph.addPass(
+            IrradianceScreenPass(
+              field: irradianceBinding,
+              projection: projection,
+              cameraPosition: camera.position.clone(),
+              cameraRight: cameraRight,
+              cameraUp: cameraUp,
+              cameraForward: cameraForward,
+            ),
+          );
+        }
       }
     }
     graph.addPass(

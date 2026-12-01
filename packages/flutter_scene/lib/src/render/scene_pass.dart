@@ -395,6 +395,9 @@ class ScenePass extends RenderGraphPass {
       ssaoBentNormals: ssaoMap != null && _ssaoBentNormals,
       ssaoContactShadows: ssaoMap != null && _ssaoContactShadows,
       ssaoIndirectLight: ssaoMap != null && _ssaoIndirectLight,
+      ssaoFieldPanel:
+          ssaoMap != null &&
+          (context.blackboard.get<bool>(kSsaoFieldPanelBlackboardKey) ?? false),
       viewportSize: _dimensions,
       fog: _fog,
       sceneDepthLinear: _bindSceneDepth

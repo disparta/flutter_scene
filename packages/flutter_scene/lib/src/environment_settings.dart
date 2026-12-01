@@ -131,6 +131,7 @@ class EnvironmentSettings {
     this.globalIlluminationUpdateWhenIdleOnly = false,
     this.globalIlluminationUpdateInterval = 1,
     this.globalIlluminationReducedPrepass = false,
+    this.globalIlluminationScreenSpaceReceiver = false,
     this.globalIlluminationBakeOnly = false,
     this.fogEnabled = false,
     this.fogMode = FogMode.exponential,
@@ -299,6 +300,7 @@ class EnvironmentSettings {
   bool globalIlluminationUpdateWhenIdleOnly;
   int globalIlluminationUpdateInterval;
   bool globalIlluminationReducedPrepass;
+  bool globalIlluminationScreenSpaceReceiver;
   bool globalIlluminationBakeOnly;
 
   // Fog.
@@ -469,6 +471,7 @@ class EnvironmentSettings {
       globalIlluminationUpdateWhenIdleOnly: gi.updateWhenIdleOnly,
       globalIlluminationUpdateInterval: gi.updateInterval,
       globalIlluminationReducedPrepass: gi.reducedPrepass,
+      globalIlluminationScreenSpaceReceiver: gi.screenSpaceReceiver,
       globalIlluminationBakeOnly: gi.bakeOnly,
       fogEnabled: fog.enabled,
       fogMode: fog.mode,
@@ -643,6 +646,7 @@ class EnvironmentSettings {
       ..updateWhenIdleOnly = globalIlluminationUpdateWhenIdleOnly
       ..updateInterval = globalIlluminationUpdateInterval
       ..reducedPrepass = globalIlluminationReducedPrepass
+      ..screenSpaceReceiver = globalIlluminationScreenSpaceReceiver
       ..bakeOnly = globalIlluminationBakeOnly;
 
     scene.fog
@@ -916,6 +920,8 @@ class EnvironmentSettings {
           d.globalIlluminationUpdateWhenIdleOnly,
       globalIlluminationUpdateInterval: d.globalIlluminationUpdateInterval,
       globalIlluminationReducedPrepass: d.globalIlluminationReducedPrepass,
+      globalIlluminationScreenSpaceReceiver:
+          d.globalIlluminationScreenSpaceReceiver,
       globalIlluminationBakeOnly: d.globalIlluminationBakeOnly,
       fogEnabled: d.fogEnabled,
       fogMode: d.fogMode,

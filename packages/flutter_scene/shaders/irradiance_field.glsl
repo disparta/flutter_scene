@@ -61,9 +61,12 @@ highp vec2 ProbeTileOrigin(highp float index, highp float tiles_per_row,
 
 // Atlas UV of the interior texel a direction maps to, offset past the gutter
 // and kept half a texel inside so a bilinear read never straddles the tile.
-highp vec2 ProbeAtlasUv(vec3 dir, highp vec2 tile_origin, float interior,
-                        highp vec2 inverse_atlas_size) {
-  vec2 oct = ProbeOctEncode(dir);
+//
+// Takes the direction already encoded ([ProbeOctEncode]), so a caller reading
+// one direction from several probes encodes it once.
+highp vec2 ProbeAtlasUvFromOct(vec2 oct, highp vec2 tile_origin,
+                               float interior,
+                               highp vec2 inverse_atlas_size) {
   highp vec2 texel = tile_origin + vec2(1.0) + clamp(oct, 0.0, 1.0) * interior;
   // Keep the sample inside the interior's outer half-texel so the bilinear
   // footprint reaches the gutter (which mirrors the interior) rather than a
@@ -71,6 +74,12 @@ highp vec2 ProbeAtlasUv(vec3 dir, highp vec2 tile_origin, float interior,
   texel = clamp(texel, tile_origin + vec2(0.5),
                 tile_origin + vec2(interior + 1.5));
   return texel * inverse_atlas_size;
+}
+
+highp vec2 ProbeAtlasUv(vec3 dir, highp vec2 tile_origin, float interior,
+                        highp vec2 inverse_atlas_size) {
+  return ProbeAtlasUvFromOct(ProbeOctEncode(dir), tile_origin, interior,
+                             inverse_atlas_size);
 }
 
 // The interior texel coordinate, in [0, interior], of an atlas fragment whose

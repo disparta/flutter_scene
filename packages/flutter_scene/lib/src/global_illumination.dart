@@ -130,6 +130,19 @@ class GlobalIlluminationSettings {
   /// downsample.
   bool reducedPrepass = false;
 
+  /// Evaluates the field once per pixel of the depth prepass and has opaque
+  /// surfaces read that result, instead of every shaded fragment walking the
+  /// eight probes around it.
+  ///
+  /// The prepass is usually half size ([reducedPrepass] with half-resolution
+  /// ambient occlusion), so this is a quarter of the lookups before overdraw
+  /// is counted. The field is smooth at the scale of a pixel, so the loss is
+  /// small: bounce light follows the interpolated vertex normal rather than
+  /// a normal map, and a fragment within a pixel of a silhouette can pick up
+  /// its neighbour's value. Translucent surfaces, which the prepass does not
+  /// draw, keep the per-fragment lookup.
+  bool screenSpaceReceiver = false;
+
   /// Freezes injection so the field holds whatever a bake left in it,
   /// costing nothing per frame beyond the receiver. Ignored when the field
   /// has no bake.
