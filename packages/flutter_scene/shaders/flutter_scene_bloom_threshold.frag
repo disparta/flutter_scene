@@ -16,9 +16,9 @@ uniform BloomThresholdInfo {
   float knee;
   // 0 for a plain box average (the second stage of a two-stage prefilter).
   float apply_threshold;
-  // Firefly suppression (0 = off): within each aligned 2x2 group of source
-  // texels, a tap is weighted by 1 / (1 + luminance / this scale), so an
-  // isolated extreme pixel (a mirror glint of a small light) cannot flood
+  // Firefly suppression (0 = off): each aligned 2x2 group of source texels
+  // is read as one bilinear tap and weighted by
+  // 1 / (1 + luminance / this scale), so an isolated extreme pixel (a mirror glint of a small light) cannot flood
   // the bloom or flicker as it moves, while a uniformly bright region keeps
   // its full brightness.
   float firefly_scale;
@@ -84,7 +84,14 @@ void main() {
   float scale = threshold_info.apply_threshold > 0.5
       ? threshold_info.firefly_scale
       : 0.0;
+  // Each group is one bilinear tap at the corner its four texels share, so
+  // the box costs a quarter of the fetches. The firefly weight is the
+  // group's (the average of four texels is what a lone hot texel is diluted
+  // into), and a group the box only partly covers counts by its covered
+  // area. Unweighted, this is the box average.
   vec3 sum = vec3(0.0);
+  float weight_sum = 0.0;
+  float coverage_sum = 0.0;
   for (int gy = 0; gy < kMaxGroups; gy++) {
     if (gy >= groups.y) {
       break;
@@ -93,35 +100,21 @@ void main() {
       if (gx >= groups.x) {
         break;
       }
-      // The group's Karis-weighted average, carried by the box coverage of
-      // its texels. Unweighted, this is exactly the box average.
-      vec3 group_sum = vec3(0.0);
-      float group_weight = 0.0;
-      float group_coverage = 0.0;
-      for (int j = 0; j < 2; j++) {
-        for (int i = 0; i < 2; i++) {
-          vec2 t = (first_group + vec2(float(gx), float(gy))) * 2.0 +
-                   vec2(float(i), float(j));
-          float wx = min(hi.x, t.x + 1.0) - max(lo.x, t.x);
-          float wy = min(hi.y, t.y + 1.0) - max(lo.y, t.y);
-          if (wx <= 0.0 || wy <= 0.0) {
-            continue;
-          }
-          vec3 tap = Threshold((t + 0.5) / size);
-          float coverage = wx * wy;
-          float weight = coverage;
-          if (scale > 0.0) {
-            weight /= 1.0 + dot(tap, vec3(0.2126, 0.7152, 0.0722)) / scale;
-          }
-          group_sum += tap * weight;
-          group_weight += weight;
-          group_coverage += coverage;
-        }
+      vec2 t = (first_group + vec2(float(gx), float(gy))) * 2.0;
+      vec2 covered = min(hi, t + 2.0) - max(lo, t);
+      float coverage = max(covered.x, 0.0) * max(covered.y, 0.0);
+      vec3 tap = Threshold((t + 1.0) / size);
+      float weight = coverage;
+      if (scale > 0.0) {
+        weight /= 1.0 + dot(tap, vec3(0.2126, 0.7152, 0.0722)) / scale;
       }
-      if (group_weight > 0.0) {
-        sum += group_sum * (group_coverage / group_weight);
-      }
+      sum += tap * weight;
+      weight_sum += weight;
+      coverage_sum += coverage;
     }
+  }
+  if (weight_sum > 0.0) {
+    sum *= coverage_sum / weight_sum;
   }
   frag_color = vec4(
       sum / (threshold_info.footprint.x * threshold_info.footprint.y), 1.0);
