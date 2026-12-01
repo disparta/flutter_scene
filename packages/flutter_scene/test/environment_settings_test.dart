@@ -124,6 +124,22 @@ void main() {
     expect(end.toneMapping, ToneMappingMode.aces);
   });
 
+  test('the irradiance update interval and prepass size switch at 0.5', () {
+    final a = EnvironmentSettings();
+    final b = EnvironmentSettings(
+      globalIlluminationUpdateInterval: 4,
+      globalIlluminationReducedPrepass: true,
+    );
+    expect(a.globalIlluminationUpdateInterval, 1);
+    expect(a.globalIlluminationReducedPrepass, isFalse);
+    final early = EnvironmentSettings.lerp(a, b, 0.25);
+    expect(early.globalIlluminationUpdateInterval, 1);
+    expect(early.globalIlluminationReducedPrepass, isFalse);
+    final late = EnvironmentSettings.lerp(a, b, 0.75);
+    expect(late.globalIlluminationUpdateInterval, 4);
+    expect(late.globalIlluminationReducedPrepass, isTrue);
+  });
+
   test('vector grading fields interpolate per component', () {
     final a = EnvironmentSettings(gain: Vector3(0, 0, 0));
     final b = EnvironmentSettings(gain: Vector3(2, 4, 6));

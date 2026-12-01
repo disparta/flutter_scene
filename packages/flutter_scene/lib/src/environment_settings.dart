@@ -129,6 +129,8 @@ class EnvironmentSettings {
     this.globalIlluminationFireflyClamp = 8.0,
     this.globalIlluminationEmissiveBoost = 1.0,
     this.globalIlluminationUpdateWhenIdleOnly = false,
+    this.globalIlluminationUpdateInterval = 1,
+    this.globalIlluminationReducedPrepass = false,
     this.globalIlluminationBakeOnly = false,
     this.fogEnabled = false,
     this.fogMode = FogMode.exponential,
@@ -295,6 +297,8 @@ class EnvironmentSettings {
   double globalIlluminationFireflyClamp;
   double globalIlluminationEmissiveBoost;
   bool globalIlluminationUpdateWhenIdleOnly;
+  int globalIlluminationUpdateInterval;
+  bool globalIlluminationReducedPrepass;
   bool globalIlluminationBakeOnly;
 
   // Fog.
@@ -463,6 +467,8 @@ class EnvironmentSettings {
       globalIlluminationFireflyClamp: gi.fireflyClamp,
       globalIlluminationEmissiveBoost: gi.emissiveGiBoost,
       globalIlluminationUpdateWhenIdleOnly: gi.updateWhenIdleOnly,
+      globalIlluminationUpdateInterval: gi.updateInterval,
+      globalIlluminationReducedPrepass: gi.reducedPrepass,
       globalIlluminationBakeOnly: gi.bakeOnly,
       fogEnabled: fog.enabled,
       fogMode: fog.mode,
@@ -635,6 +641,8 @@ class EnvironmentSettings {
       ..fireflyClamp = globalIlluminationFireflyClamp
       ..emissiveGiBoost = globalIlluminationEmissiveBoost
       ..updateWhenIdleOnly = globalIlluminationUpdateWhenIdleOnly
+      ..updateInterval = globalIlluminationUpdateInterval
+      ..reducedPrepass = globalIlluminationReducedPrepass
       ..bakeOnly = globalIlluminationBakeOnly;
 
     scene.fog
@@ -906,6 +914,8 @@ class EnvironmentSettings {
       globalIlluminationEmissiveBoost: d.globalIlluminationEmissiveBoost,
       globalIlluminationUpdateWhenIdleOnly:
           d.globalIlluminationUpdateWhenIdleOnly,
+      globalIlluminationUpdateInterval: d.globalIlluminationUpdateInterval,
+      globalIlluminationReducedPrepass: d.globalIlluminationReducedPrepass,
       globalIlluminationBakeOnly: d.globalIlluminationBakeOnly,
       fogEnabled: d.fogEnabled,
       fogMode: d.fogMode,

@@ -4466,7 +4466,22 @@ base class Scene implements SceneGraph {
     // the previous frame's lit color, so it forces both on.
     final wantIrradianceField =
         !captureLinearColor && projectionValid && globalIllumination.enabled;
-    final wantSceneColorHistory = wantIndirectLight || wantIrradianceField;
+    // Under an update interval the field is solved on every Nth frame. The
+    // frames between skip the scatter, the blend, the filter and the color
+    // copy; the frame before a solve takes the copy that solve scatters.
+    var irradianceSolveDue = wantIrradianceField;
+    var irradianceCaptureDue = wantIrradianceField;
+    if (wantIrradianceField && !_inWarmUp) {
+      final interval = globalIllumination.updateInterval;
+      if (interval > 1 && !_irradianceField.needsFill) {
+        final tick = _irradianceTick % interval;
+        irradianceSolveDue = tick == 0;
+        irradianceCaptureDue =
+            tick == interval - 1 || _ssgiHistoryColor == null;
+      }
+      _irradianceTick++;
+    }
+    final wantSceneColorHistory = wantIndirectLight || irradianceCaptureDue;
     // The occlusion texture's channels carry radiance while indirect light
     // is on, so the contact-shadow term has nowhere to ride.
     // TODO(sampler-budget): lift this exclusivity with a dedicated sampler
@@ -4512,7 +4527,7 @@ base class Scene implements SceneGraph {
                 !enableTaa &&
                 !wantSsr &&
                 !wantCustomNormals &&
-                !wantIrradianceField &&
+                !(wantIrradianceField && !globalIllumination.reducedPrepass) &&
                 !bindSceneDepth)
             ? ambientOcclusionTargetSize(pixelSize, ambientOcclusion)
             : pixelSize;
@@ -4527,6 +4542,9 @@ base class Scene implements SceneGraph {
             cameraForward: cameraForward,
             farDepth: projection.far,
             layerMask: view.layerMask,
+            // The field reads the normals on the frames it is solved, but
+            // they are written on every frame: a prepass that changed format
+            // from frame to frame would allocate its target each time.
             writeNormals: wantSsr || wantCustomNormals || wantIrradianceField,
             // The translucent depth patch depth-tests against this
             // attachment. Storing it (a non-transient attachment plus store
@@ -4633,6 +4651,7 @@ base class Scene implements SceneGraph {
           cameraUp: cameraUp,
           projection: projection,
           environmentMap: environmentMap,
+          solveDue: irradianceSolveDue,
         );
       }
     }
@@ -5119,18 +5138,24 @@ base class Scene implements SceneGraph {
     required Vector3 cameraUp,
     required ProjectionParams projection,
     required EnvironmentMap environmentMap,
+    required bool solveDue,
   }) {
     final settings = globalIllumination;
     final (center, extents, resolution) = _planIrradianceVolume(
       settings,
       camera,
     );
-    if (!_irradianceField.update(
-      settings: settings,
-      center: center,
-      extents: extents,
-      resolution: resolution,
-    )) {
+    // Between solves the field stays where its contents were written: moving
+    // the lattice without a blend to scroll the history would bind probes to
+    // lighting gathered somewhere else.
+    final hold = !solveDue && !_irradianceField.needsFill;
+    if (!hold &&
+        !_irradianceField.update(
+          settings: settings,
+          center: center,
+          extents: extents,
+          resolution: resolution,
+        )) {
       return null;
     }
 
@@ -5144,7 +5169,9 @@ base class Scene implements SceneGraph {
     _irradianceCameraPosition = camera.position.clone();
     _irradianceCameraForward = cameraForward.clone();
     final solve =
-        !settings.bakeOnly && !(settings.updateWhenIdleOnly && cameraMoved);
+        solveDue &&
+        !settings.bakeOnly &&
+        !(settings.updateWhenIdleOnly && cameraMoved);
 
     if (solve) {
       final shStrip = _crossfadeEnvironment == null || _crossfadeBlend <= 0.0
@@ -5201,6 +5228,7 @@ base class Scene implements SceneGraph {
     );
   }
 
+  int _irradianceTick = 0;
   Vector3? _irradianceCameraPosition;
   Vector3? _irradianceCameraForward;
   IrradianceVolumeComponent? _activeIrradianceVolume;

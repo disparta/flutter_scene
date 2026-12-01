@@ -54,6 +54,10 @@ class IrradianceFieldState {
   gpu.Texture get _writeHistory => _historyIsA ? _historyB! : _historyA!;
   gpu.Texture get _readHistory => _historyIsA ? _historyA! : _historyB!;
 
+  /// Whether the field has nothing usable yet, or was told to refill: it
+  /// has to be solved this frame whatever the update interval says.
+  bool get needsFill => _resetPending || _sampled == null;
+
   /// Discards the accumulated field so it refills from scratch. Every probe
   /// blends at zero retention on the next update instead of lerping up from
   /// data that no longer describes its location.
