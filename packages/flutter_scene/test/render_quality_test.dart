@@ -11,12 +11,16 @@ void main() {
     double target = 60,
     double min = 0.5,
     bool tiers = true,
+    double tolerance = 0.1,
+    double stall = 1.5,
   }) => AdaptiveQualityController(
     RenderQualitySettings(
       adaptive: true,
       targetFrameRate: target,
       minRenderScale: min,
       adaptiveTiers: tiers,
+      overrunTolerance: tolerance,
+      stallFactor: stall,
     ),
   )..reset();
 
@@ -46,6 +50,48 @@ void main() {
     // Every frame a refresh late is the GPU.
     feed(c, 0.05, window);
     expect(c.scale, lessThan(1.0));
+  });
+
+  test('a tighter tolerance counts the frames that miss a refresh', () {
+    // Three frames in thirty take two refreshes: 109 of 120 FPS.
+    void late(AdaptiveQualityController c, int windows) {
+      for (var w = 0; w < windows; w++) {
+        for (var i = 0; i < window; i++) {
+          c.update(i % 10 == 0 ? 2 / 120 : 1 / 120);
+        }
+      }
+    }
+
+    final loose = controller(target: 120);
+    late(loose, 6);
+    expect(loose.scale, 1.0);
+    final tight = controller(target: 120, tolerance: 0.05, stall: 2);
+    late(tight, 1);
+    expect(tight.scale, closeTo(0.85, 1e-9));
+    // One late frame a window is not a slow GPU, and one long stall counts
+    // for no more than a late frame.
+    final steady = controller(target: 120, tolerance: 0.05, stall: 2);
+    for (var w = 0; w < 6; w++) {
+      for (var i = 0; i < window; i++) {
+        steady.update(i == 7 ? (w.isEven ? 2 / 120 : 0.2) : 1 / 120);
+      }
+    }
+    expect(steady.scale, 1.0);
+  });
+
+  test('a tighter tolerance asks more of a step up', () {
+    final c = controller(target: 120, tolerance: 0.05, stall: 2);
+    feed(c, 1 / 60, window);
+    expect(c.scale, closeTo(0.85, 1e-9));
+    // One late frame a window (3% over) keeps the scale but earns no step.
+    for (var w = 0; w < 12; w++) {
+      for (var i = 0; i < window; i++) {
+        c.update(i == 3 ? 2 / 120 : 1 / 120);
+      }
+    }
+    expect(c.scale, closeTo(0.85, 1e-9));
+    feed(c, 1 / 120, window * 6);
+    expect(c.scale, 1.0);
   });
 
   test('overrunning frames step the scale down once per window', () {

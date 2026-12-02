@@ -45,6 +45,8 @@ class RenderQualitySettings {
     this.minRenderScale = 0.5,
     this.maxRenderScale = 1.0,
     this.adaptiveTiers = true,
+    this.overrunTolerance = 0.1,
+    this.stallFactor = 1.5,
   });
 
   /// The tier automatic settings resolve against, or null for the platform
@@ -68,6 +70,22 @@ class RenderQualitySettings {
   /// Whether the adaptive controller may step the tier below the resolved
   /// [tier] once the render scale has bottomed out.
   bool adaptiveTiers;
+
+  /// How far past the target period a window's mean frame may run before the
+  /// render scale steps down, as a share of the period. A step up needs the
+  /// mean within half of it.
+  ///
+  /// On a display with a fixed refresh a frame that overruns takes two
+  /// periods, so with [stallFactor] at 2 this is the share of frames that may
+  /// miss a refresh: 0.05 holds a 60 FPS target above 57. The default, with
+  /// the default [stallFactor], lets one frame in five miss.
+  double overrunTolerance;
+
+  /// How many target periods a single frame may count for in a window, so
+  /// that one stalled frame (a blocked platform thread, a garbage collection,
+  /// a pipeline build) does not read as a slow GPU. At 2 a frame that misses
+  /// one refresh counts in full; below 2 it counts for less than it cost.
+  double stallFactor;
 
   /// The tier the platform starts at when [tier] is null.
   static RenderQualityTier get platformDefaultTier {
@@ -108,9 +126,6 @@ class AdaptiveQualityController {
 
   /// A frame period this long means the app paused, not that it is slow.
   static const double pauseSeconds = 0.5;
-
-  /// How many target periods a single frame may count for in a window.
-  static const double stallFactor = 1.5;
 
   static const double _stepDown = 0.85;
 
@@ -160,11 +175,11 @@ class AdaptiveQualityController {
     // One stalled frame (a blocked platform thread, a garbage collection, a
     // pipeline build) says nothing about what the pixels cost, and at 30
     // frames a second a single 130 ms stall is enough to push a 30-frame
-    // mean over the limit. Count a frame as at most [stallFactor] periods,
-    // which a GPU that is really behind still averages well past.
-    _windowSeconds += frameSeconds < target * stallFactor
-        ? frameSeconds
-        : target * stallFactor;
+    // mean over the limit. Count a frame as at most
+    // [RenderQualitySettings.stallFactor] periods, which a GPU that is really
+    // behind still averages well past.
+    final longest = target * settings.stallFactor;
+    _windowSeconds += frameSeconds < longest ? frameSeconds : longest;
     _windowFrames++;
     if (_windowFrames < windowFrames) return false;
     final mean = _windowSeconds / _windowFrames;
@@ -175,7 +190,7 @@ class AdaptiveQualityController {
       _sinceStepUp = -1;
       _backoff = cooldownWindows;
     }
-    if (mean > target * 1.1) {
+    if (mean > target * (1 + settings.overrunTolerance)) {
       _fastStreak = 0;
       if (_sinceStepUp >= 0) {
         // A step up that overran at once found no headroom; probe less often.
@@ -204,7 +219,7 @@ class AdaptiveQualityController {
     }
     // A UI-thread period cannot drop below the display refresh, so keeping
     // the budget is the only sign of headroom; a step up is a probe.
-    if (mean > target * 1.05) {
+    if (mean > target * (1 + settings.overrunTolerance / 2)) {
       _fastStreak = 0;
       return false;
     }
