@@ -26,6 +26,8 @@ import 'package:scene3d/src/render/render_profile.dart';
 import 'package:scene3d/src/render/render_stats.dart';
 import 'package:scene3d/src/render/debug_view.dart';
 import 'package:scene3d/src/render/render_scene.dart';
+import 'package:scene3d/src/render/resolve_pass.dart'
+    show kDisplayColorBlackboardKey;
 import 'package:scene3d/src/render/wireframe_overlay.dart';
 import 'package:scene3d/src/render/shadow_atlas_layout.dart';
 import 'package:scene3d/src/render/shadow_pass.dart';
@@ -125,6 +127,8 @@ class ScenePass extends RenderGraphPass {
     bool loadExternalDepth = false,
     bool disableDepth = false,
     bool isSubScene = false,
+    bool displayOutput = false,
+    Float32List? skyResolveInfo,
   }) : _debugView = debugView,
        _holdShadowVariant = holdShadowVariant,
        _hasColoredShadowTransmission = hasColoredShadowTransmission,
@@ -137,6 +141,8 @@ class ScenePass extends RenderGraphPass {
        _loadExternalDepth = loadExternalDepth,
        _disableDepth = disableDepth,
        _isSubScene = isSubScene,
+       _displayOutput = displayOutput,
+       _skyResolveInfo = skyResolveInfo,
        _cullingFrustum = cullingFrustum,
        _captureOpaqueColor = captureOpaqueColor,
        _displayReferredLayer = displayReferredLayer,
@@ -200,6 +206,13 @@ class ScenePass extends RenderGraphPass {
   final bool _loadExternalDepth;
   final bool _disableDepth;
   final bool _isSubScene;
+  // Whether [_outputTarget] is the view's display-referred target
+  // (Scene.directToDisplay), so the pass also publishes the display color the
+  // skipped ResolvePass would have.
+  final bool _displayOutput;
+  // Packed ResolveInfo for the inline-tonemapped gradient sky in direct LDR
+  // mode; null for HDR passes or non-gradient skies.
+  final Float32List? _skyResolveInfo;
   final PunctualLighting _punctualLighting;
   final int _layerMask;
   final List<ShadowCascade> _cascades;
@@ -555,6 +568,7 @@ class ScenePass extends RenderGraphPass {
         _dimensions,
         environmentMapB: _environmentMapB,
         environmentBlend: _environmentBlend,
+        resolveInfo: _skyResolveInfo,
       );
     }
 
@@ -630,6 +644,9 @@ class ScenePass extends RenderGraphPass {
       }
       if (ssaoMap != null) context.texturePool.releaseScoped(ssaoMap);
       context.blackboard.set(kSceneColorBlackboardKey, hdrColor);
+      if (_displayOutput) {
+        context.blackboard.set(kDisplayColorBlackboardKey, hdrColor);
+      }
       return;
     }
 

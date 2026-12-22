@@ -75,7 +75,10 @@ class Surface {
     int viewIndex = 0,
     gpu.PixelFormat? format,
     int mipLevelCount = 1,
-  ]) => _view(viewIndex).nextSwapchainColor(size, format, mipLevelCount);
+    Object? attachmentKey,
+  ]) => _view(
+    viewIndex,
+  ).nextSwapchainColor(size, format, mipLevelCount, attachmentKey);
 
   /// The color texture most recently issued for [viewIndex] (the previous
   /// frame's output once the next frame begins), or null before the first
@@ -175,11 +178,15 @@ class Surface {
 /// One output size's render targets: the swapchain color ring and the
 /// transient texture pool.
 class _SizedTargets {
-  _SizedTargets(this.size, this.format, this.mipLevelCount);
+  _SizedTargets(this.size, this.format, this.mipLevelCount, this.attachmentKey);
 
   final Size2D size;
   final gpu.PixelFormat? format;
   final int mipLevelCount;
+  // Distinguishes swapchain rings that render with a depth attachment (direct
+  // LDR scene passes) from ones rendered without (resolve passes), because the
+  // GLES backend caches one FBO per color texture with its initial depth setup.
+  final Object? attachmentKey;
   final TransientTexturePool pool = TransientTexturePool();
   final List<gpu.Texture> swapchainColors = [];
   int cursor = 0;
@@ -211,7 +218,7 @@ class _ViewSurface {
   gpu.Texture? _lastIssued;
 
   _SizedTargets get _current {
-    if (_sizes.isEmpty) _sizes.add(_SizedTargets(Size2D.zero, null, 1));
+    if (_sizes.isEmpty) _sizes.add(_SizedTargets(Size2D.zero, null, 1, null));
     return _sizes.last;
   }
 
@@ -241,23 +248,26 @@ class _ViewSurface {
     Size2D size, [
     gpu.PixelFormat? format,
     int mipLevelCount = 1,
+    Object? attachmentKey,
   ]) {
     _frame++;
     var sized = _sizes.isEmpty ? null : _sizes.last;
     if (sized == null ||
         sized.size != size ||
         sized.format != format ||
-        sized.mipLevelCount != mipLevelCount) {
+        sized.mipLevelCount != mipLevelCount ||
+        sized.attachmentKey != attachmentKey) {
       // Another size's previous output is the wrong size to sample.
       _lastIssued = null;
       final index = _sizes.indexWhere(
         (s) =>
             s.size == size &&
             s.format == format &&
-            s.mipLevelCount == mipLevelCount,
+            s.mipLevelCount == mipLevelCount &&
+            s.attachmentKey == attachmentKey,
       );
       sized = index < 0
-          ? _SizedTargets(size, format, mipLevelCount)
+          ? _SizedTargets(size, format, mipLevelCount, attachmentKey)
           : _sizes.removeAt(index);
       _sizes.add(sized);
       while (_sizes.length > _keptSizes) {

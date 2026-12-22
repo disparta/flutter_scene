@@ -6,6 +6,12 @@ export 'src/animation.dart'
     show Animation, AnimationClip, AnimationMask, AnimationPlayer;
 export 'src/geometry/billboard_geometry.dart'
     show BillboardFacing, BillboardGeometry;
+export 'src/geometry/compact_geometry.dart'
+    show
+        CompactVertexGeometry,
+        kCompactVertexBytes,
+        kCompactVertexInstancedLayout,
+        kCompactVertexStaticLayout;
 export 'src/geometry/geometry.dart'
     show
         CustomGeometry,

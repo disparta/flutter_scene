@@ -12,6 +12,7 @@ import 'package:scene3d/src/material/environment.dart';
 import 'package:scene3d/src/scene_encoder.dart' show resolvePipeline;
 import 'package:scene3d/src/shaders.dart';
 import 'package:scene3d/src/skybox.dart';
+import 'package:scene3d/src/sky_sources.dart' show GradientSkySource;
 import 'package:scene3d/src/render/frame_transients.dart';
 import 'package:scene3d/src/render/planar_reflection.dart';
 import 'package:scene3d/src/render/uniform_slots.dart';
@@ -54,17 +55,27 @@ void encodeSkybox(
   Size2D dimensions, {
   EnvironmentMap? environmentMapB,
   double environmentBlend = 0.0,
+  Float32List? resolveInfo,
 }) {
   final source = skybox.source;
   final vertexShader = baseShaderLibrary['SkyboxVertex']!;
   final gpu.Shader fragmentShader;
+  var inlineLdrGradient = false;
   if (source is EnvironmentSkySource) {
     // The variant declaring the sampler type of the bound radiance layout.
     fragmentShader = environment.usesCubeRadianceLayout
         ? baseShaderLibrary['SkyboxEnvironmentCubeFragment']!
         : baseShaderLibrary['SkyboxEnvironmentFragment']!;
   } else if (source is ShaderSkySource) {
-    fragmentShader = source.shaderForEnvironment(environment);
+    final ldrGradient = resolveInfo != null && source is GradientSkySource
+        ? baseShaderLibrary['SkyGradientLdrFragment']
+        : null;
+    if (ldrGradient != null) {
+      fragmentShader = ldrGradient;
+      inlineLdrGradient = true;
+    } else {
+      fragmentShader = source.shaderForEnvironment(environment);
+    }
   } else {
     return;
   }
@@ -110,7 +121,18 @@ void encodeSkybox(
       environmentBlend,
     );
   } else if (source is ShaderSkySource) {
-    source.bind(renderPass, transientsBuffer, environment);
+    source.bind(
+      renderPass,
+      transientsBuffer,
+      environment,
+      shaderOverride: inlineLdrGradient ? fragmentShader : null,
+    );
+    if (inlineLdrGradient) {
+      renderPass.bindUniform(
+        fragmentShader.cachedUniformSlot('ResolveInfo'),
+        transientsBuffer.emplace(ByteData.sublistView(resolveInfo!)),
+      );
+    }
   }
 
   drawCompat(renderPass, 6);
