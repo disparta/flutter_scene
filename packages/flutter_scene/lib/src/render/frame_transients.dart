@@ -146,6 +146,18 @@ final GpuSubmissionTracker rendererSubmissions = GpuSubmissionTracker();
 /// the next frame needed.
 const int kTransientIdleFrames = 240;
 
+/// How many frames a [TransientArena] block rests after it was last handed
+/// out before it is written again. Set through [Scene.transientRestFrames].
+///
+/// A block is otherwise reused as soon as the submission that read it reports
+/// completion. On OpenGL ES that report comes when the raster thread has
+/// encoded the commands, before the GPU has run them, so the next frame writes
+/// a buffer the GPU still needs. Most drivers copy the buffer and carry on. A
+/// tile-based deferred driver that does not (PowerVR Rogue) stops the raster
+/// thread inside `glBufferSubData` until the earlier render has finished, about
+/// 20 ms for every pass in a frame once the GPU is busy.
+int transientRestFrames = 0;
+
 /// Destination for per-frame transient GPU data (uniform blocks, instance
 /// vertex data). Emplaced data is valid for the current frame only.
 ///
@@ -511,13 +523,14 @@ class TransientArena implements FrameTransients {
     return capacity;
   }
 
-  /// Reuses a completed pooled block, most recently used first so surplus
-  /// blocks age out, or creates a new one.
+  /// Reuses a completed pooled block that has rested [transientRestFrames],
+  /// most recently used first so surplus blocks age out, or creates a new one.
   _TransientBlock _acquireBlock(int length, {bool oversize = false}) {
     final completed = _tracker.completedThrough;
     for (var i = _sealed.length - 1; i >= 0; i--) {
       final block = _sealed[i];
       if (block.stamp > completed) continue;
+      if (_frame - block.lastUsed < transientRestFrames) continue;
       if (block.oversize != oversize) continue;
       if (block.length != length) continue;
       _sealed.removeAt(i);
