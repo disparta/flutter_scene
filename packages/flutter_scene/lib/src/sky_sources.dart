@@ -78,8 +78,9 @@ class GradientSkySource extends ShaderSkySource implements SunSky {
   void bind(
     gpu.RenderPass pass,
     TransientWriter transientsBuffer,
-    EnvironmentMap environment,
-  ) {
+    EnvironmentMap environment, {
+    gpu.Shader? shaderOverride,
+  }) {
     final info = _info;
     _put3(info, 0, zenithColor, 1.0);
     _put3(info, 4, horizonColor, 1.0);
@@ -87,7 +88,12 @@ class GradientSkySource extends ShaderSkySource implements SunSky {
     _put3(info, 12, sunDirection, sunSharpness);
     _put3(info, 16, sunColor, 1.0);
     setUniformBlock('GradientSkyInfo', _infoBytes);
-    super.bind(pass, transientsBuffer, environment);
+    super.bind(
+      pass,
+      transientsBuffer,
+      environment,
+      shaderOverride: shaderOverride,
+    );
   }
 }
 
@@ -175,8 +181,9 @@ class PhysicalSkySource extends ShaderSkySource implements SunSky {
   void bind(
     gpu.RenderPass pass,
     TransientWriter transientsBuffer,
-    EnvironmentMap environment,
-  ) {
+    EnvironmentMap environment, {
+    gpu.Shader? shaderOverride,
+  }) {
     final info = _info;
     _put3(info, 0, sunDirection, sunAngularRadius);
     _put3(info, 4, rayleighColor, rayleighCoefficient);
@@ -187,7 +194,12 @@ class PhysicalSkySource extends ShaderSkySource implements SunSky {
     info[15] = 0.0;
     _put3(info, 16, groundColor, 1.0);
     setUniformBlock('PhysicalSkyInfo', _infoBytes);
-    super.bind(pass, transientsBuffer, environment);
+    super.bind(
+      pass,
+      transientsBuffer,
+      environment,
+      shaderOverride: shaderOverride,
+    );
   }
 }
 

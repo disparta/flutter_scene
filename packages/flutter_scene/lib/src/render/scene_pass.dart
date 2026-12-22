@@ -24,6 +24,8 @@ import 'package:flutter_scene/src/render/render_profile.dart';
 import 'package:flutter_scene/src/render/render_stats.dart';
 import 'package:flutter_scene/src/render/debug_view.dart';
 import 'package:flutter_scene/src/render/render_scene.dart';
+import 'package:flutter_scene/src/render/resolve_pass.dart'
+    show kDisplayColorBlackboardKey;
 import 'package:flutter_scene/src/render/wireframe_overlay.dart';
 import 'package:flutter_scene/src/render/shadow_atlas_layout.dart';
 import 'package:flutter_scene/src/render/shadow_pass.dart';
@@ -113,8 +115,12 @@ class ScenePass extends RenderGraphPass {
     Matrix4? displayReferredCameraTransform,
     DebugViewFrame? debugView,
     bool primaryView = false,
+    gpu.Texture? directOutput,
+    Float32List? skyResolveInfo,
   }) : _debugView = debugView,
        _primaryView = primaryView,
+       _directOutput = directOutput,
+       _skyResolveInfo = skyResolveInfo,
        _cullingFrustum = cullingFrustum,
        _captureOpaqueColor = captureOpaqueColor,
        _displayReferredLayer = displayReferredLayer,
@@ -207,6 +213,12 @@ class ScenePass extends RenderGraphPass {
   // combined frustum).
   final Frustum? _cullingFrustum;
   final bool _includeOffscreen;
+  // When non-null, renders directly into this display-referred LDR texture
+  // instead of acquiring a 16-bit HDR target, skipping ResolvePass.
+  final gpu.Texture? _directOutput;
+  // Packed ResolveInfo for the inline-tonemapped gradient sky in direct LDR
+  // mode; null for HDR passes or non-gradient skies.
+  final Float32List? _skyResolveInfo;
 
   static const gpu.PixelFormat _hdrFormat = gpu.PixelFormat.r16g16b16a16Float;
 
@@ -238,15 +250,17 @@ class ScenePass extends RenderGraphPass {
         : capture || _displayReferredLayer
         ? 'depth_stored'
         : 'depth_transient';
-    final hdrColor = context.texturePool.acquire(
-      TransientTextureDescriptor.color(
-        width: width,
-        height: height,
-        format: _hdrFormat,
-        debugName: 'hdr_scene_color',
-        attachmentKey: attachmentKey,
-      ),
-    );
+    final hdrColor =
+        _directOutput ??
+        context.texturePool.acquire(
+          TransientTextureDescriptor.color(
+            width: width,
+            height: height,
+            format: _hdrFormat,
+            debugName: 'hdr_scene_color',
+            attachmentKey: attachmentKey,
+          ),
+        );
     // Depth must outlive the render pass that wrote it whenever a later pass
     // re-attaches it: a capture splits the scene across passes, and the
     // display-referred layer draws in a pass of its own. Tile-transient
@@ -446,6 +460,7 @@ class ScenePass extends RenderGraphPass {
         _dimensions,
         environmentMapB: _environmentMapB,
         environmentBlend: _environmentBlend,
+        resolveInfo: _skyResolveInfo,
       );
       // The sky bound its own pipeline and state behind the encoder's back.
       encoder.invalidateBindings();
@@ -501,6 +516,9 @@ class ScenePass extends RenderGraphPass {
       _encodeDisplayReferredLayer(context, encoder, depth, width, height);
       if (ssaoMap != null) context.texturePool.releaseScoped(ssaoMap);
       context.blackboard.set(kSceneColorBlackboardKey, hdrColor);
+      if (_directOutput != null) {
+        context.blackboard.set(kDisplayColorBlackboardKey, hdrColor);
+      }
       return;
     }
 

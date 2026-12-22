@@ -43,6 +43,8 @@ export 'src/gpu/gpu.dart'
         MipFilter,
         SamplerAddressMode,
         // Value types a caller-declared vertex layout and index buffer need.
+        CullMode,
+        WindingOrder,
         IndexType,
         VertexFormat,
         VertexStepMode;

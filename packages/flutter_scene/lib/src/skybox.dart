@@ -202,11 +202,12 @@ class ShaderSkySource extends SkySource {
   void bind(
     gpu.RenderPass pass,
     TransientWriter transientsBuffer,
-    EnvironmentMap environment,
-  ) {
+    EnvironmentMap environment, {
+    gpu.Shader? shaderOverride,
+  }) {
     // The variant the sky is drawn with, matching the pipeline the encoder
     // built for this environment's radiance layout.
-    final shader = shaderForEnvironment(environment);
+    final shader = shaderOverride ?? shaderForEnvironment(environment);
     // Keys and a lookup, since iterating `entries` allocates a MapEntry each.
     for (final name in _uniformBlocks.keys) {
       pass.bindUniform(

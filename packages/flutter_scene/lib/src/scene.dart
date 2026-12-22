@@ -116,12 +116,14 @@ import 'render/shadow_atlas_layout.dart';
 import 'render/shadow_pass.dart';
 import 'render/shadow_receiver_culling.dart';
 import 'render/ssao_pass.dart';
+import 'render/resolve_info.dart';
 import 'render/resolve_pass.dart';
 import 'render_texture.dart';
 import 'render_view.dart';
 import 'screen_distortion.dart';
 import 'shaders.dart';
 import 'sky_environment.dart';
+import 'sky_sources.dart' show GradientSkySource;
 import 'skybox.dart';
 import 'sun_light.dart';
 import 'surface.dart';
@@ -1288,6 +1290,51 @@ base class Scene implements SceneGraph {
 
   /// AgX curve contrast. Only used by [ToneMappingMode.agx].
   double agxContrast = 1.25;
+
+  /// Renders the scene pass directly into an 8-bit display-referred target,
+  /// skipping the 16-bit HDR scene target and [ResolvePass], whenever no HDR
+  /// post-processing, MSAA, scene-color capture, or debug view is active.
+  ///
+  /// Materials drawn in this mode are expected to emit display-encoded sRGB
+  /// directly; [GradientSkySource] automatically uses its inline tone-mapped
+  /// variant. Defaults to false.
+  bool directToDisplay = false;
+
+  /// Whether a view with the given active features can skip the intermediate
+  /// HDR render target and [ResolvePass].
+  @visibleForTesting
+  static bool canDirectToDisplay({
+    required bool requested,
+    required bool captureLinearColor,
+    required bool debugActive,
+    required bool enableMsaa,
+    required bool captureOpaqueColor,
+    required bool displayReferredActive,
+    required bool wantSsr,
+    required bool wantGodRays,
+    required bool wantDof,
+    required bool hasBeforeTonemapEffects,
+    required bool enableTaa,
+    required bool autoExposureEnabled,
+    required bool bloomEnabled,
+    required bool wantSceneColorHistory,
+    required bool hasHdrCustomPasses,
+  }) =>
+      requested &&
+      !captureLinearColor &&
+      !debugActive &&
+      !enableMsaa &&
+      !captureOpaqueColor &&
+      !displayReferredActive &&
+      !wantSsr &&
+      !wantGodRays &&
+      !wantDof &&
+      !hasBeforeTonemapEffects &&
+      !enableTaa &&
+      !autoExposureEnabled &&
+      !bloomEnabled &&
+      !wantSceneColorHistory &&
+      !hasHdrCustomPasses;
 
   /// Built-in post-processing settings, such as color grading. Every
   /// effect is off by default.
@@ -3685,8 +3732,14 @@ base class Scene implements SceneGraph {
       _pendingGraphCapture = null;
       capturer = RenderGraphCapturer(request: pendingCapture.request);
     }
+    final directSwapchainKey = _directSwapchainAttachmentKey(view, pixelSize);
     final gpu.Texture swapchainColor = activeSurface
-        .getNextSwapchainColorTexture(pixelSize, viewIndex);
+        .getNextSwapchainColorTexture(
+          pixelSize,
+          viewIndex,
+          null,
+          directSwapchainKey,
+        );
     _renderViewToTexture(
       view: view,
       outputColor: swapchainColor,
@@ -3705,6 +3758,7 @@ base class Scene implements SceneGraph {
       viewIndex: viewIndex,
       capturePlanarReflections: capturePlanarReflections,
       groupShared: groupShared,
+      directOutputAllowed: directSwapchainKey != null,
     );
     if (capturer != null) {
       pendingCapture!.completer.complete(
@@ -3971,6 +4025,37 @@ base class Scene implements SceneGraph {
     debugPrint(message);
   }
 
+  // Swapchain ring key for [view]: when directToDisplay can write ScenePass
+  // straight into the swapchain texture (with depth attached), it takes its
+  // own ring so GLES's per-texture FBO cache never aliases it with a depthless
+  // ResolvePass target.
+  Object? _directSwapchainAttachmentKey(RenderView view, ui.Size pixelSize) {
+    if (!directToDisplay) return null;
+    if (_debugViewFrame(pixelSize) != null) return null;
+    final aa = _resolveAntiAliasingMode(
+      view.antiAliasingMode ?? _antiAliasingMode,
+    );
+    if (aa != AntiAliasingMode.none) return null;
+    if (screenSpaceReflections.enabled ||
+        godRays.enabled ||
+        depthOfField.enabled ||
+        autoExposure.enabled ||
+        postProcess.bloom.enabled ||
+        globalIllumination.enabled ||
+        ambientOcclusionCarriesIndirectLight(ambientOcclusion) ||
+        (screenDistortion.enabled && screenDistortion.pulses.isNotEmpty) ||
+        postProcess.customEffects.any((e) => e.enabled) ||
+        _passesAt(RenderStage.afterScene).isNotEmpty ||
+        _passesAt(RenderStage.beforeToneMapping).isNotEmpty ||
+        _passesAt(RenderStage.afterToneMapping).isNotEmpty ||
+        _passesAt(RenderStage.afterAntiAliasing).isNotEmpty ||
+        sceneHasDisplayReferred(renderScene) ||
+        sceneHasHighlights(renderScene)) {
+      return null;
+    }
+    return 'direct_depth';
+  }
+
   // Builds and submits one view's render graph into [outputColor] (a
   // swapchain texture for screen views, or a [RenderTexture] ring slot).
   // [pool] supplies the view's transient attachments; each view (and each
@@ -4008,6 +4093,9 @@ base class Scene implements SceneGraph {
     // containing every view in the group, and cascades fitted once for all
     // of them. Null when the view renders alone.
     _GroupShared? groupShared,
+    // Whether [outputColor] belongs to a depth-attached swapchain ring and
+    // may be written directly by [ScenePass] in [directToDisplay] mode.
+    bool directOutputAllowed = false,
   }) {
     // The entry points check first with their own names; this catches a bake
     // stepper taken before dispose.
@@ -4686,6 +4774,82 @@ base class Scene implements SceneGraph {
         }
       }
     }
+    // Split custom effects up front so ScenePass knows whether direct-to-LDR
+    // rendering can skip the HDR target and ResolvePass.
+    final beforeTonemap = <PostEffect>[];
+    final afterTonemap = <PostEffect>[];
+    for (final effect in postProcess.customEffects) {
+      if (!effect.enabled || debugActive) {
+        continue;
+      }
+      if (effect.insertion == PostInsertion.beforeTonemap) {
+        beforeTonemap.add(effect);
+      } else {
+        afterTonemap.add(effect);
+      }
+    }
+    final width = pixelSize.width.toInt();
+    final height = pixelSize.height.toInt();
+    final outlineActive = sceneHasHighlights(renderScene);
+    final hasPostResolveSteps =
+        wantScreenDistortion ||
+        _passesAt(RenderStage.afterToneMapping).isNotEmpty ||
+        displayReferredActive ||
+        enableFxaa ||
+        enableSmaa ||
+        afterTonemap.isNotEmpty ||
+        _passesAt(RenderStage.afterAntiAliasing).isNotEmpty ||
+        outlineActive;
+    final directLdr = canDirectToDisplay(
+      requested: directToDisplay,
+      captureLinearColor: captureLinearColor,
+      debugActive: debugActive,
+      enableMsaa: enableMsaa,
+      captureOpaqueColor: captureOpaqueColor,
+      displayReferredActive: displayReferredActive,
+      wantSsr: wantSsr,
+      wantGodRays: wantGodRays,
+      wantDof: wantDof && projectionValid,
+      hasBeforeTonemapEffects: beforeTonemap.isNotEmpty,
+      enableTaa: enableTaa,
+      autoExposureEnabled: autoExposure.enabled,
+      bloomEnabled: postProcess.bloom.enabled,
+      wantSceneColorHistory: wantSceneColorHistory,
+      hasHdrCustomPasses:
+          _passesAt(RenderStage.afterScene).isNotEmpty ||
+          _passesAt(RenderStage.beforeToneMapping).isNotEmpty,
+    );
+    final useDirectSwapchain =
+        directLdr && !hasPostResolveSteps && directOutputAllowed;
+    final gpu.Texture? directSceneTarget = !directLdr
+        ? null
+        : useDirectSwapchain
+        ? outputColor
+        : hasPostResolveSteps
+        ? pool.acquire(
+            TransientTextureDescriptor.color(
+              width: width,
+              height: height,
+              format: outputColor.format,
+              debugName: 'direct_ldr_color',
+              attachmentKey: 'depth_transient',
+            ),
+          )
+        : null;
+    final skyResolveInfo =
+        directSceneTarget != null && skybox?.source is GradientSkySource
+        ? packResolveInfo(
+            exposure: exposure,
+            toneMappingMode: toneMapping,
+            agxWhite: agxWhite,
+            agxContrast: agxContrast,
+            flipY: false,
+            time: postTime,
+            settings: postProcess,
+            bloomEnabled: false,
+          )
+        : null;
+
     graph.addPass(
       ScenePass(
         camera: camera,
@@ -4740,6 +4904,8 @@ base class Scene implements SceneGraph {
         includeOffscreen: _warmUpIncludeOffscreen,
         cameraTransform: currentJitteredViewProjection,
         debugView: debugFrame,
+        directOutput: directSceneTarget,
+        skyResolveInfo: skyResolveInfo,
       ),
     );
     if (wantSceneColorHistory) {
@@ -4786,22 +4952,6 @@ base class Scene implements SceneGraph {
         ),
       );
     }
-    // Split custom effects by where they run in the chain.
-    final beforeTonemap = <PostEffect>[];
-    final afterTonemap = <PostEffect>[];
-    for (final effect in postProcess.customEffects) {
-      if (!effect.enabled || debugActive) {
-        continue;
-      }
-      if (effect.insertion == PostInsertion.beforeTonemap) {
-        beforeTonemap.add(effect);
-      } else {
-        afterTonemap.add(effect);
-      }
-    }
-
-    final width = pixelSize.width.toInt();
-    final height = pixelSize.height.toInt();
 
     // Volumetric god rays, in HDR right after the scene (and reflections), so
     // the in-scattered light tone-maps with the rest of the frame. Built on the
@@ -4963,28 +5113,29 @@ base class Scene implements SceneGraph {
 
     // The display-referred chain is an ordered list of color-writing passes.
     // The last one writes [outputColor]; each earlier one writes a pooled
-    // transient the next pass samples. The resolve produces the first
-    // display image; FXAA, custom display passes, after-tone-mapping
-    // effects, and the selection outline composite onto it in order.
-    final outlineActive = sceneHasHighlights(renderScene);
+    // transient the next pass samples. When directSceneTarget is set,
+    // ScenePass already wrote display-referred LDR color and ResolvePass is
+    // skipped.
     final displaySteps = <RenderGraphPass Function(gpu.Texture output)>[];
 
-    displaySteps.add(
-      (output) => ResolvePass(
-        outputColor: output,
-        exposure: exposure,
-        toneMappingMode: toneMapping,
-        agxWhite: agxWhite,
-        agxContrast: agxContrast,
-        postProcess: postProcess,
-        debugViewActive: debugFrame?.anyViewActive ?? false,
-        // A wipe between two views is debug output on both sides.
-        debugViewSplit: debugActive && debug.splitView?.isActive != true
-            ? (debug.split ?? -1.0)
-            : -1.0,
-        debugSkipsPost: debugActive,
-      ),
-    );
+    if (directSceneTarget == null) {
+      displaySteps.add(
+        (output) => ResolvePass(
+          outputColor: output,
+          exposure: exposure,
+          toneMappingMode: toneMapping,
+          agxWhite: agxWhite,
+          agxContrast: agxContrast,
+          postProcess: postProcess,
+          debugViewActive: debugFrame?.anyViewActive ?? false,
+          // A wipe between two views is debug output on both sides.
+          debugViewSplit: debugActive && debug.splitView?.isActive != true
+              ? (debug.split ?? -1.0)
+              : -1.0,
+          debugSkipsPost: debugActive,
+        ),
+      );
+    }
 
     // Radial distortion pulses warp the composed image (including bloom)
     // right after tone mapping, so FXAA cleans up the resampled edges

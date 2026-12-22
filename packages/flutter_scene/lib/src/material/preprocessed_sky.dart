@@ -58,11 +58,12 @@ class PreprocessedSky extends ShaderSkySource implements HotReloadableFmat {
   void bind(
     gpu.RenderPass pass,
     TransientWriter transientsBuffer,
-    EnvironmentMap environment,
-  ) {
+    EnvironmentMap environment, {
+    gpu.Shader? shaderOverride,
+  }) {
     // The variant the sky is drawn with, which differs from [fragmentShader]
     // when the environment's radiance is a cubemap.
-    final shader = shaderForEnvironment(environment);
+    final shader = shaderOverride ?? shaderForEnvironment(environment);
     // Parameters (the MaterialParams block plus any declared samplers) carry
     // the sky's inputs; the raw uniform-block path is unused here.
     parameters.bind(pass, shader, transientsBuffer);

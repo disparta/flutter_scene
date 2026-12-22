@@ -75,7 +75,8 @@ class Surface {
     Size size, [
     int viewIndex = 0,
     gpu.PixelFormat? format,
-  ]) => _view(viewIndex).nextSwapchainColor(size, format);
+    Object? attachmentKey,
+  ]) => _view(viewIndex).nextSwapchainColor(size, format, attachmentKey);
 
   /// The color texture most recently issued for [viewIndex] (the previous
   /// frame's output once the next frame begins), or null before the first
@@ -192,10 +193,14 @@ class Surface {
 /// One output size's render targets: the swapchain color ring and the
 /// transient texture pool.
 class _SizedTargets {
-  _SizedTargets(this.size, this.format);
+  _SizedTargets(this.size, this.format, [this.attachmentKey]);
 
   final Size size;
   final gpu.PixelFormat? format;
+  // Distinguishes swapchain rings that render with a depth attachment (direct
+  // LDR scene passes) from ones rendered without (resolve passes), because the
+  // GLES backend caches one FBO per color texture with its initial depth setup.
+  final Object? attachmentKey;
   final TransientTexturePool pool = TransientTexturePool(
     framesInFlight: Surface._maxFramesInFlight,
   );
@@ -255,16 +260,28 @@ class _ViewSurface {
     return bytes;
   }
 
-  gpu.Texture nextSwapchainColor(Size size, [gpu.PixelFormat? format]) {
+  gpu.Texture nextSwapchainColor(
+    Size size, [
+    gpu.PixelFormat? format,
+    Object? attachmentKey,
+  ]) {
     _frame++;
     var sized = _sizes.isEmpty ? null : _sizes.last;
-    if (sized == null || sized.size != size || sized.format != format) {
+    if (sized == null ||
+        sized.size != size ||
+        sized.format != format ||
+        sized.attachmentKey != attachmentKey) {
       // Another size's previous output is the wrong size to sample.
       _lastIssued = null;
       final index = _sizes.indexWhere(
-        (s) => s.size == size && s.format == format,
+        (s) =>
+            s.size == size &&
+            s.format == format &&
+            s.attachmentKey == attachmentKey,
       );
-      sized = index < 0 ? _SizedTargets(size, format) : _sizes.removeAt(index);
+      sized = index < 0
+          ? _SizedTargets(size, format, attachmentKey)
+          : _sizes.removeAt(index);
       _sizes.add(sized);
       while (_sizes.length > _keptSizes) {
         _sizes.removeAt(0).release();

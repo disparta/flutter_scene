@@ -283,6 +283,10 @@
     "type": "fragment",
     "file": "shaders/flutter_scene_sky_gradient.frag"
   },
+  "SkyGradientLdrFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_sky_gradient_ldr.frag"
+  },
   "SkyPhysicalFragment": {
     "type": "fragment",
     "file": "shaders/flutter_scene_sky_physical.frag"
