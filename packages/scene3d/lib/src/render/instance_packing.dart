@@ -1,3 +1,5 @@
+import 'dart:collection';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:scene_core/src/base/foundation.dart';
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
@@ -1220,8 +1222,47 @@ class _RetainedInstances implements RetainedRingWriter<gpu.BufferView> {
   }
 }
 
+/// The submissions old enough to have rested [transientRestFrames] frames, for
+/// backends that report completion before the GPU has run the commands.
+@visibleForTesting
+class SubmissionRest {
+  // The latest submission as each of the last frames began, oldest first.
+  final ListQueue<int> _atFrameStart = ListQueue();
+
+  /// Notes that a frame begins after submission [latest].
+  void beginFrame(int latest, int restFrames) {
+    _atFrameStart.addLast(latest);
+    while (_atFrameStart.length > restFrames) {
+      _atFrameStart.removeFirst();
+    }
+  }
+
+  /// The last submission whose buffers may be written, given that everything
+  /// up to [completed] reported completion.
+  int idleThrough(int completed, int restFrames) {
+    if (restFrames <= 0) return completed;
+    if (_atFrameStart.length < restFrames) return 0;
+    return math.min(completed, _atFrameStart.first);
+  }
+}
+
+final SubmissionRest _submissionRest = SubmissionRest();
+
+// The submission a retained slot's last read must not be newer than for the
+// slot to be written.
+int get _retainedIdleThrough => _submissionRest.idleThrough(
+  rendererSubmissions.completedThrough,
+  transientRestFrames,
+);
+
 /// Advances the frame that decides when cached instance data counts as static.
-void beginRetainedInstanceFrame() => _retainedInstanceFrame++;
+void beginRetainedInstanceFrame() {
+  _retainedInstanceFrame++;
+  _submissionRest.beginFrame(
+    rendererSubmissions.latestSubmission,
+    transientRestFrames,
+  );
+}
 
 /// Drops the device copy of [packedWorldData] after its records change.
 void invalidateRetainedInstanceData(Float32List packedWorldData) {
@@ -1256,7 +1297,7 @@ void updateRetainedInstanceRanges(
       }
     }
   }
-  final completedThrough = rendererSubmissions.completedThrough;
+  final completedThrough = _retainedIdleThrough;
   for (final range in dirtyRanges) {
     final start = range.start < 0 ? 0 : range.start;
     final end = range.end > totalInstances ? totalInstances : range.end;
@@ -1303,7 +1344,7 @@ bool? bindRetainedInstanceData(
     entry.flipped = first != 0;
   }
   final view = entry.ring.acquire(
-    rendererSubmissions.completedThrough,
+    _retainedIdleThrough,
     rendererSubmissions.latestSubmission,
     _retainedInstanceFrame,
     entry,

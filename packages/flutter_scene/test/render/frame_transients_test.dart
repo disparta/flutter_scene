@@ -332,6 +332,37 @@ void main() {
       expect(arena.blockCount, 2);
     });
 
+    test('a completed block rests before it is written again', () {
+      addTearDown(() => transientRestFrames = 0);
+      transientRestFrames = 2;
+      final tracker = GpuSubmissionTracker();
+      final arena = TransientArena(
+        tracker,
+        alignment: 256,
+        blockLengthInBytes: 1024,
+      );
+
+      // Each frame's submission completes at once, as on OpenGL ES, where
+      // completion means encoded and not drawn.
+      gpu.BufferView frame() {
+        final view = arena.emplace(_bytes(100));
+        tracker.complete(tracker.record());
+        arena.beginFrame();
+        return view;
+      }
+
+      final first = frame();
+      final second = frame();
+      expect(identical(second.buffer, first.buffer), isFalse);
+      // Two frames on, the first block has rested and comes back; the pool
+      // settles at the rest plus the frame being written.
+      final third = frame();
+      expect(identical(third.buffer, first.buffer), isTrue);
+      final fourth = frame();
+      expect(identical(fourth.buffer, second.buffer), isTrue);
+      expect(arena.blockCount, 2);
+    });
+
     test('a submission seals the open block mid-frame', () {
       final tracker = GpuSubmissionTracker();
       final arena = TransientArena(

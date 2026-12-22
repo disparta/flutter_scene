@@ -32,6 +32,7 @@ import 'package:scene3d/src/external_render_target.dart';
 import 'package:scene3d/src/live_texture.dart';
 import 'package:scene3d/src/render/debug_view.dart';
 import 'package:scene3d/src/render/frame_transients.dart';
+import 'package:scene3d/src/render/frame_transients.dart' as frame_transients;
 import 'package:scene3d/src/render/canvas_world_encoding.dart'
     show nearestCanvasWorldDepth;
 import 'package:scene3d/src/render/instance_packing.dart'
@@ -1090,6 +1091,23 @@ base class Scene implements SceneGraph {
         (value <= 0 || rendererSubmissions.framesInFlight < value)) {
       _releasePace(notify: !_disposed);
     }
+  }
+
+  /// How many frames a per-frame uniform or instance buffer, or a retained
+  /// instance buffer with changed records, rests before the renderer writes it
+  /// again. Shared by every scene.
+  ///
+  /// Leave it at 0 where the backend reports real GPU completion (Metal,
+  /// Vulkan). On OpenGL ES completion is reported once the commands are
+  /// encoded, so with 0 each frame rewrites the buffers the GPU is still
+  /// drawing the last one from. A PowerVR driver then holds the raster thread
+  /// in `glBufferSubData` for every pass. A rest of [maxGpuFramesInFlight]
+  /// plus two frames keeps the write off a busy buffer, at the cost of that
+  /// many frames' worth of pooled buffers.
+  /// {@category Rendering}
+  static int get transientRestFrames => frame_transients.transientRestFrames;
+  static set transientRestFrames(int frames) {
+    frame_transients.transientRestFrames = frames < 0 ? 0 : frames;
   }
 
   // The frame's shared spot and point shadow tiles while render() runs.

@@ -127,4 +127,32 @@ void main() {
       expect(full.lengthInBytes, records.lengthInBytes);
     });
   });
+
+  group('SubmissionRest', () {
+    test('without a rest, completion alone makes a slot writable', () {
+      final rest = SubmissionRest()..beginFrame(4, 0);
+      expect(rest.idleThrough(4, 0), 4);
+    });
+
+    test('a completed slot waits out its rest', () {
+      final rest = SubmissionRest();
+      // Two submissions a frame, all of them reported complete.
+      var latest = 0;
+      final idle = <int>[];
+      for (var frame = 0; frame < 6; frame++) {
+        rest.beginFrame(latest, 3);
+        idle.add(rest.idleThrough(latest, 3));
+        latest += 2;
+      }
+      // Frame 3 may write what frame 0 drew with, submissions 1 and 2.
+      expect(idle, [0, 0, 0, 2, 4, 6]);
+    });
+
+    test('work the GPU still holds stays out of reach', () {
+      final rest = SubmissionRest()
+        ..beginFrame(2, 2)
+        ..beginFrame(4, 2);
+      expect(rest.idleThrough(1, 2), 1);
+    });
+  });
 }
