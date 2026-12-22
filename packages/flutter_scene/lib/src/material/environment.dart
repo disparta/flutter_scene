@@ -653,11 +653,27 @@ base class EnvironmentMap {
   /// key/fill light lobes that read as defined specular highlights on
   /// glossy surfaces. This is the zero-config default a [Scene] uses when
   /// no environment is configured.
-  static EnvironmentMap studio() {
+  ///
+  /// Without [reflections] the environment keeps the studio's diffuse light
+  /// and reflects black, and nothing is prefiltered. Prefiltering runs a
+  /// many-tap shader over every roughness band; a budget phone GPU can spend
+  /// tens of seconds on it, drawing nothing else meanwhile. A scene whose
+  /// materials take no reflections from the environment should pass false.
+  static EnvironmentMap studio({bool reflections = true}) {
     final pixels = _generateStudioEquirectPixels(
       _studioEnvWidth,
       _studioEnvHeight,
     );
+    if (!reflections) {
+      return EnvironmentMap._(
+        Material.getBlackPlaceholderTexture(),
+        _projectEquirectToSphericalHarmonics(
+          pixels,
+          _studioEnvWidth,
+          _studioEnvHeight,
+        ),
+      );
+    }
     final radianceTexture = gpu.gpuContext.createTexture(
       gpu.StorageMode.hostVisible,
       _studioEnvWidth,
