@@ -321,6 +321,19 @@ fragment { void Surface(inout MaterialInputs material) {} }
       );
     });
 
+    test('a lit material that lights its own ambient carries no '
+        'RadianceLayoutInfo block', () {
+      // `environment_lighting: false` compiles the environment samplers out
+      // and the runtime binds none of them, so the layout block would be the
+      // same unwritten block at binding 0 an unlit material had.
+      final m = parseFmat('''
+material { name: "A", shading_model: lit, environment_lighting: false }
+fragment { void Surface(inout MaterialInputs material) {} }
+''');
+      final glsl = emitFragmentGlsl(m);
+      expect(glsl, contains('#define FLUTTER_SCENE_NO_ENGINE_RADIANCE'));
+    });
+
     test('materials without engine_inputs get no scene-input samplers', () {
       final m = parseFmat('''
 material { name: "Plain" }

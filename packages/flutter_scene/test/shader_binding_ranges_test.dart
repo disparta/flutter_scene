@@ -43,6 +43,26 @@ fragment {
 material { name: "L", shading_model: lit }
 fragment { void Surface(inout MaterialInputs material) {} }
 ''',
+  // Lights its own ambient from its own probe, with the helpers that take an
+  // explicit layout. The engine's radiance block must not come along.
+  'lit_custom_ambient': '''
+material {
+  name: "LA", shading_model: lit, environment_lighting: false,
+  parameters: [
+    { type: sampler2D, name: probe },
+    { type: samplerCube, name: probe_cube }
+  ]
+}
+fragment {
+  void Surface(inout MaterialInputs material) {}
+  highp vec4 Composite(MaterialInputs material, LightingResult result) {
+    vec3 n = GetWorldNormal();
+    return vec4(result.direct_diffuse +
+        SamplePrefilteredRadianceLod(probe, n, 1.0) +
+        SamplePrefilteredRadianceCube(probe_cube, n, 1.0), 1.0);
+  }
+}
+''',
   'physical': '''
 material { name: "P", shading_model: physical }
 fragment { void Surface(inout MaterialInputs material) {} }

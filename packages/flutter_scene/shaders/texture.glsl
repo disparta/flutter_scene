@@ -131,6 +131,16 @@ const float kPrefilterBandEdgeClamp = 1.0 / kPrefilterBandHeight;
 #define RadianceSampler sampler2D
 #endif
 
+// Samples a mip-layout prefiltered radiance texture (band i in mip level
+// i) for reflection `direction` at the given perceptual `roughness`. The
+// sampler must use a linear mip filter for the lod to take effect.
+vec3 SamplePrefilteredRadianceLod(sampler2D radiance, vec3 direction,
+                                  float roughness) {
+  highp vec2 eq = SphericalToEquirectangular(direction);
+  float lod = clamp(roughness, 0.0, 1.0) * (kPrefilterBands - 1.0);
+  return textureLod(radiance, eq, lod).rgb;
+}
+
 #if !defined(FLUTTER_SCENE_RADIANCE_CUBE) && \
     !defined(FLUTTER_SCENE_NO_ENGINE_RADIANCE)
 // Tells the two 2D layouts apart. The cube variant's bands are always mip
@@ -143,16 +153,6 @@ uniform RadianceLayoutInfo {
   float mip_layout;
 }
 radiance_layout_info;
-
-// Samples a mip-layout prefiltered radiance texture (band i in mip level
-// i) for reflection `direction` at the given perceptual `roughness`. The
-// sampler must use a linear mip filter for the lod to take effect.
-vec3 SamplePrefilteredRadianceLod(sampler2D radiance, vec3 direction,
-                                  float roughness) {
-  highp vec2 eq = SphericalToEquirectangular(direction);
-  float lod = clamp(roughness, 0.0, 1.0) * (kPrefilterBands - 1.0);
-  return textureLod(radiance, eq, lod).rgb;
-}
 
 // Samples the prefiltered radiance for reflection `direction` at the given
 // perceptual `roughness`, dispatching on the bound texture's layout (see
@@ -177,7 +177,6 @@ vec3 SamplePrefilteredRadiance(sampler2D atlas, vec3 direction,
 
 #endif  // !FLUTTER_SCENE_RADIANCE_CUBE && !FLUTTER_SCENE_NO_ENGINE_RADIANCE
 
-#ifndef FLUTTER_SCENE_NO_ENGINE_RADIANCE
 // Samples a roughness-mip prefiltered radiance cubemap (mip i = band i) for
 // reflection `direction`. The cube has no pole distortion and seamless edges.
 vec3 SamplePrefilteredRadianceCube(samplerCube radiance, vec3 direction,
@@ -186,6 +185,7 @@ vec3 SamplePrefilteredRadianceCube(samplerCube radiance, vec3 direction,
   return textureLod(radiance, direction, lod).rgb;
 }
 
+#ifndef FLUTTER_SCENE_NO_ENGINE_RADIANCE
 // Samples the prefiltered radiance for `direction` at the given perceptual
 // `roughness`. FLUTTER_SCENE_RADIANCE_CUBE selects the roughness-mip cubemap
 // layout; without it the 2D equirect atlas is read. Only the selected layout's

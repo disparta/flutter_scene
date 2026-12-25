@@ -267,17 +267,19 @@ String emitFragmentGlsl(
   sb.writeln('#define FLUTTER_SCENE_DEFAULT_FLOAT_PRECISION mediump');
   sb.writeln('precision mediump float;');
   sb.writeln('precision highp int;');
-  if (!lit &&
+  if ((!lit || !material.environmentLighting) &&
       material.shadingModel != FmatShadingModel.shadowCatcher &&
       !material.useEnvironment) {
-    // An unlit material that never samples the engine environment must not
-    // carry texture.glsl's RadianceLayoutInfo block. Nothing binds it (see
-    // PreprocessedMaterial.bind), and a fragment-stage uniform block that no
-    // draw writes is reflected at set 0 / binding 0, where it collides with
-    // the vertex stage's FrameInfo. GLES resolves uniforms per stage and
-    // ignores the clash; Vulkan builds one descriptor set layout for both
-    // stages, so the duplicate binding makes every draw with the material
-    // disappear.
+    // A material that never samples the engine environment (an unlit one, or
+    // a lit one with `environment_lighting: false`, which lights its own
+    // ambient) must not carry texture.glsl's RadianceLayoutInfo block. Nothing
+    // binds it (see PreprocessedMaterial.bind), and a fragment-stage uniform
+    // block that no draw writes is reflected at set 0 / binding 0, where it
+    // collides with the vertex stage's FrameInfo. GLES resolves uniforms per
+    // stage and ignores the clash; Vulkan builds one descriptor set layout
+    // for both stages. Most Vulkan drivers take the duplicate binding, but
+    // Adreno 730 and newer (Snapdragon 8 Gen 1 on) drop every draw with the
+    // material.
     sb.writeln('#define FLUTTER_SCENE_NO_ENGINE_RADIANCE');
   }
   sb.writeln('#include <material_varyings.glsl>');
