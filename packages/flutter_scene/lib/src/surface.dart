@@ -4,6 +4,8 @@ import 'package:flutter_scene/src/external_bytes.dart';
 import 'package:flutter_scene/src/gpu/gpu.dart' as gpu;
 
 import 'package:flutter_scene/src/render/render_graph.dart';
+import 'package:flutter_scene/src/render/transients_execution_native.dart'
+    if (dart.library.js_interop) 'package:flutter_scene/src/render/transients_execution_web.dart';
 import 'package:flutter_scene/src/texture/texture_registry.dart'
     show gpuTextureBytes;
 
@@ -216,7 +218,10 @@ class _SizedTargets {
   // GLES backend caches one FBO per color texture with its initial depth setup.
   final Object? attachmentKey;
   final TransientTexturePool pool = TransientTexturePool(
-    framesInFlight: Surface._maxFramesInFlight,
+    // On the immediate-execution WebGL2 backend, all passes execute strictly
+    // sequentially on one GL context and transient targets are never read
+    // across frames, so a single slot avoids doubling every render target.
+    framesInFlight: kImmediateGpuExecution ? 1 : Surface._maxFramesInFlight,
   );
   final List<gpu.Texture> swapchainColors = [];
   int cursor = 0;

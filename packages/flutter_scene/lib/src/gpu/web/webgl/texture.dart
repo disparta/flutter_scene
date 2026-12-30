@@ -101,7 +101,29 @@ bool _isDepthOrStencilFormat(PixelFormat format) {
   }
 }
 
+final class _WebGlTextureHandle {
+  _WebGlTextureHandle(this.context, this.id, this.texture, this.renderbuffer);
+
+  final WebGlContext context;
+  final int id;
+  final web.WebGLTexture? texture;
+  final web.WebGLRenderbuffer? renderbuffer;
+}
+
+/// Deletes a texture's GL objects and cached framebuffers once its Dart wrapper
+/// is collected without an explicit [WebGlTexture._release].
+final Finalizer<_WebGlTextureHandle> _webGlTextureFinalizer = Finalizer((
+  handle,
+) {
+  handle.context._forgetFramebuffersOf(handle.id);
+  final gl = handle.context._gl;
+  if (handle.texture != null) gl.deleteTexture(handle.texture);
+  if (handle.renderbuffer != null) gl.deleteRenderbuffer(handle.renderbuffer);
+});
+
 final class WebGlTexture extends Texture {
+  static int _nextId = 1;
+  final int _id = _nextId++;
   WebGlTexture._initialize(
     this._gpuContext,
     this.storageMode,
@@ -210,6 +232,11 @@ final class WebGlTexture extends Texture {
       );
     }
     _valid = true;
+    _webGlTextureFinalizer.attach(
+      this,
+      _WebGlTextureHandle(_gpuContext, _id, _texture, _renderbuffer),
+      detach: this,
+    );
   }
 
   /// Wraps a GL object this backend did not create as a render target.
@@ -324,12 +351,18 @@ final class WebGlTexture extends Texture {
   void _release() {
     if (!_valid) return;
     _valid = false;
-    _gpuContext._forgetFramebuffersOf(this);
-    final gl = _gpuContext._gl;
-    if (_texture != null) gl.deleteTexture(_texture);
-    if (_renderbuffer != null) gl.deleteRenderbuffer(_renderbuffer);
+    if (!_isExternal) {
+      _webGlTextureFinalizer.detach(this);
+    }
+    _gpuContext._forgetFramebuffersOf(_id);
+    if (!_isExternal) {
+      final gl = _gpuContext._gl;
+      if (_texture != null) gl.deleteTexture(_texture);
+      if (_renderbuffer != null) gl.deleteRenderbuffer(_renderbuffer);
+    }
     _texture = null;
     _renderbuffer = null;
+    _externalFramebuffer = null;
   }
 
   /// Internal: GL texture object (single-sample) or null for MSAA.

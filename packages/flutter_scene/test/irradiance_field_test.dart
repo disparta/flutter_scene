@@ -128,6 +128,23 @@ void main() {
         ),
       );
     });
+
+    test('omitting depth moments shrinks the atlas to irradiance tiles', () {
+      final full = IrradianceFieldLayout(Vector3(20, 16, 20));
+      final compact = IrradianceFieldLayout(
+        Vector3(20, 16, 20),
+        includeDepthMoments: false,
+      );
+      expect(compact.probeCount, full.probeCount);
+      expect(compact.includeDepthMoments, isFalse);
+      expect(compact, isNot(equals(full)));
+      expect(
+        compact.atlasWidth,
+        compact.tilesPerRow * IrradianceFieldLayout.irradianceTile,
+      );
+      expect(compact.atlasHeight, compact.depthOriginY);
+      expect(compact.atlasBytes, lessThan(full.atlasBytes ~/ 4));
+    });
   });
 
   group('grid placement', () {

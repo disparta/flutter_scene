@@ -134,13 +134,26 @@ class DirectionalShadowCache {
     if (paramsChanged) {
       if (resolution != _resolution) {
         for (final entry in _entries) {
-          entry.tile = null;
+          if (entry.tile != null) {
+            gpu.gpuHost.releaseTexture(entry.tile!);
+            entry.tile = null;
+          }
         }
-        tileDepth = null;
+        if (tileDepth != null) {
+          gpu.gpuHost.releaseTexture(tileDepth!);
+          tileDepth = null;
+        }
       }
       // Kept entries keep their tile textures, which still pair with
       // [tileDepth].
       if (_entries.length > idealCascades.length) {
+        for (var i = idealCascades.length; i < _entries.length; i++) {
+          final tile = _entries[i].tile;
+          if (tile != null) {
+            gpu.gpuHost.releaseTexture(tile);
+            _entries[i].tile = null;
+          }
+        }
         _entries.length = idealCascades.length;
       }
       for (final entry in _entries) {
@@ -211,5 +224,21 @@ class DirectionalShadowCache {
       );
     }
     return ShadowCachePlan(effective, refreshes, _entries, this);
+  }
+
+  /// Releases every cached cascade tile and the shared depth attachment.
+  void dispose() {
+    for (final entry in _entries) {
+      if (entry.tile != null) {
+        gpu.gpuHost.releaseTexture(entry.tile!);
+        entry.tile = null;
+      }
+    }
+    _entries.clear();
+    if (tileDepth != null) {
+      gpu.gpuHost.releaseTexture(tileDepth!);
+      tileDepth = null;
+    }
+    _resolution = 0;
   }
 }

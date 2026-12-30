@@ -151,6 +151,7 @@ class _TextureRing {
   void beginFrame() {
     final needed = _acquiredThisFrame * _framesInFlight;
     if (needed > _ring.length) {
+      _releaseAll();
       _ring = List<gpu.Texture?>.filled(needed, null);
       _contents = List<Float32List?>.filled(needed, null);
       _cursor = 0;
@@ -160,6 +161,7 @@ class _TextureRing {
 
   gpu.Texture acquire(int width, int height) {
     if (width != _width || height != _height) {
+      _releaseAll();
       _ring.fillRange(0, _ring.length, null);
       _contents.fillRange(0, _contents.length, null);
       _width = width;
@@ -179,8 +181,15 @@ class _TextureRing {
 
   /// Drops every texture, so the next [acquire] allocates again.
   void clear() {
+    _releaseAll();
     _ring.fillRange(0, _ring.length, null);
     _contents.fillRange(0, _contents.length, null);
+  }
+
+  void _releaseAll() {
+    for (final texture in _ring) {
+      if (texture != null) gpu.gpuHost.releaseTexture(texture);
+    }
   }
 
   /// [acquire], then writes [data] unless the slot already holds exactly

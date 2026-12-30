@@ -1,3 +1,4 @@
+import 'dart:async' show unawaited;
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -1008,9 +1009,21 @@ base class EnvironmentMap {
     // this its remaining bands keep costing GPU time for an image nothing
     // samples any more.
     _radianceFill?.cancel();
+    final oldRadiance = _prefilteredRadianceTexture;
     final fill = _buildRadiance(source, sourceIsLinear: _rebakeSourceIsLinear);
     _radianceFill = fill;
     _prefilteredRadianceTexture = fill.texture;
+    if (!identical(oldRadiance, fill.texture)) {
+      gpu.gpuHost.releaseTexture(oldRadiance);
+    }
+    if (!identical(source, _backgroundTexture) &&
+        !identical(source, fill.texture)) {
+      unawaited(
+        fill.done.whenComplete(() {
+          if (source.isValid) gpu.gpuHost.releaseTexture(source);
+        }),
+      );
+    }
   }
 
   /// Marks the GL context warm and re-bakes the radiance of every environment

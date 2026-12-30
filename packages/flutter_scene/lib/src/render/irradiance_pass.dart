@@ -71,7 +71,10 @@ class IrradianceFieldState {
     required Vector3 extents,
     Vector3? resolution,
   }) {
-    final layout = IrradianceFieldLayout(resolution ?? settings.resolution);
+    final layout = IrradianceFieldLayout(
+      resolution ?? settings.resolution,
+      includeDepthMoments: settings.visibility > 0.0,
+    );
     final placement = planIrradianceGrid(
       center: center,
       extents: extents,
@@ -129,13 +132,26 @@ class IrradianceFieldState {
   /// Frees every texture and buffer the field owns.
   void dispose() {
     _releaseTextures();
-    _instanceBuffer = null;
+    final instances = _instanceBuffer;
+    if (instances != null) {
+      gpu.gpuHost.releaseBuffer(instances);
+      _instanceBuffer = null;
+    }
     _instanceCapacity = 0;
     _layout = null;
     _placement = null;
   }
 
   void _releaseTextures() {
+    void drop(gpu.Texture? texture) {
+      if (texture != null) gpu.gpuHost.releaseTexture(texture);
+    }
+
+    drop(_historyA);
+    drop(_historyB);
+    drop(_sampled);
+    drop(_irradianceAccumulator);
+    drop(_depthAccumulator);
     _historyA = null;
     _historyB = null;
     _sampled = null;
@@ -160,16 +176,15 @@ class IrradianceFieldState {
       layout.injectionIrradianceWidth,
       layout.injectionIrradianceHeight,
     );
-    _depthAccumulator = create(
-      layout.injectionDepthWidth,
-      layout.injectionDepthHeight,
-    );
+    _depthAccumulator = layout.includeDepthMoments
+        ? create(layout.injectionDepthWidth, layout.injectionDepthHeight)
+        : null;
     _historyIsA = true;
     _clearTexture(_historyA!);
     _clearTexture(_historyB!);
     _clearTexture(_sampled!);
     _clearTexture(_irradianceAccumulator!);
-    _clearTexture(_depthAccumulator!);
+    if (_depthAccumulator != null) _clearTexture(_depthAccumulator!);
   }
 
   static void _clearTexture(gpu.Texture texture, [Vector4? clearValue]) {
@@ -191,6 +206,9 @@ class IrradianceFieldState {
   /// resolution.
   gpu.BufferView _instances(int count) {
     if (_instanceBuffer == null || _instanceCapacity < count) {
+      if (_instanceBuffer != null) {
+        gpu.gpuHost.releaseBuffer(_instanceBuffer!);
+      }
       final capacity = math.max(count, 1024);
       final indices = Float32List(capacity);
       for (var i = 0; i < capacity; i++) {
@@ -331,7 +349,9 @@ class IrradianceInjectPass extends RenderGraphPass {
     if (layout == null || placement == null) return;
     if (radiance == null) {
       IrradianceFieldState._clearTexture(state._irradianceAccumulator!);
-      IrradianceFieldState._clearTexture(state._depthAccumulator!);
+      if (state._depthAccumulator != null) {
+        IrradianceFieldState._clearTexture(state._depthAccumulator!);
+      }
       return;
     }
     final depthNormal = context.blackboard.get<gpu.Texture>(
@@ -371,25 +391,27 @@ class IrradianceInjectPass extends RenderGraphPass {
       targetHeight: layout.injectionIrradianceHeight,
       clear: clear,
     );
-    _scatter(
-      context: context,
-      target: state._depthAccumulator!,
-      fragmentShader: _depthShader,
-      depthNormal: depthNormal,
-      radiance: radiance,
-      instances: instances,
-      instanceCount: texels,
-      sourceWidth: sourceWidth,
-      sourceHeight: sourceHeight,
-      layout: layout,
-      placement: placement,
-      tileSize: IrradianceFieldLayout.depthTile.toDouble(),
-      interior: kDepthMomentInterior.toDouble(),
-      footprint: kDepthScatterRadius.toDouble(),
-      targetWidth: layout.injectionDepthWidth,
-      targetHeight: layout.injectionDepthHeight,
-      clear: clear,
-    );
+    if (layout.includeDepthMoments && state._depthAccumulator != null) {
+      _scatter(
+        context: context,
+        target: state._depthAccumulator!,
+        fragmentShader: _depthShader,
+        depthNormal: depthNormal,
+        radiance: radiance,
+        instances: instances,
+        instanceCount: texels,
+        sourceWidth: sourceWidth,
+        sourceHeight: sourceHeight,
+        layout: layout,
+        placement: placement,
+        tileSize: IrradianceFieldLayout.depthTile.toDouble(),
+        interior: kDepthMomentInterior.toDouble(),
+        footprint: kDepthScatterRadius.toDouble(),
+        targetWidth: layout.injectionDepthWidth,
+        targetHeight: layout.injectionDepthHeight,
+        clear: clear,
+      );
+    }
   }
 
   void _scatter({
@@ -656,7 +678,7 @@ class IrradianceBlendPass extends RenderGraphPass {
     // Depth-moment region. Its retention is deliberately decoupled from the
     // irradiance change detector; coupling them makes the visibility term
     // move whenever the lighting does.
-    {
+    if (layout.includeDepthMoments && state._depthAccumulator != null) {
       final info = Float32List(20);
       info[0] = retention;
       info[1] = IrradianceFieldLayout.depthTile.toDouble();
@@ -805,12 +827,14 @@ class IrradianceFilterPass extends RenderGraphPass {
     // Depth moments are copied, never blurred. Blurring them across
     // directions inflates the variance the Chebyshev test reads, which turns
     // a wall into a soft suggestion.
-    region(
-      originY: layout.depthOriginY,
-      tile: IrradianceFieldLayout.depthTile,
-      interior: kDepthMomentInterior,
-      blur: 0.0,
-    );
+    if (layout.includeDepthMoments) {
+      region(
+        originY: layout.depthOriginY,
+        tile: IrradianceFieldLayout.depthTile,
+        interior: kDepthMomentInterior,
+        blur: 0.0,
+      );
+    }
 
     rendererSubmissions.submit(commandBuffer);
   }

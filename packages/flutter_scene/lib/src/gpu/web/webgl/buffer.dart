@@ -17,7 +17,32 @@ part of '_webgl.dart';
 ///
 /// A caller that knows a buffer's single role does not need any of that; see
 /// [WebGlDeviceBuffer._initializeTyped] and [_createGeometryBuffers].
+final class _WebGlBufferHandle {
+  _WebGlBufferHandle(this.context, this.id);
+
+  final WebGlContext context;
+  final int id;
+  web.WebGLBuffer? glElementBuffer;
+  web.WebGLBuffer? glOtherBuffer;
+}
+
+/// Deletes a buffer's GL objects and evicts cached VAOs referencing it once
+/// its Dart wrapper is collected without an explicit [WebGlDeviceBuffer._release].
+final Finalizer<_WebGlBufferHandle> _webGlBufferFinalizer = Finalizer((handle) {
+  handle.context._forgetVaosOf(handle.id);
+  final gl = handle.context._gl;
+  if (handle.glElementBuffer != null) gl.deleteBuffer(handle.glElementBuffer);
+  if (handle.glOtherBuffer != null) gl.deleteBuffer(handle.glOtherBuffer);
+});
+
 final class WebGlDeviceBuffer extends DeviceBuffer {
+  static int _nextId = 1;
+  final int _id = _nextId++;
+  late final _WebGlBufferHandle _finalizerHandle = _WebGlBufferHandle(
+    _gpuContext,
+    _id,
+  );
+
   WebGlDeviceBuffer._initialize(
     WebGlContext webGlContext,
     this.storageMode,
@@ -26,6 +51,7 @@ final class WebGlDeviceBuffer extends DeviceBuffer {
       _typedTarget = null {
     _staging = Uint8List(sizeInBytes);
     _valid = true;
+    _webGlBufferFinalizer.attach(this, _finalizerHandle, detach: this);
   }
 
   /// A buffer whose single GL role is known up front ([target] is
@@ -55,11 +81,14 @@ final class WebGlDeviceBuffer extends DeviceBuffer {
     );
     if (target == web.WebGL2RenderingContext.ELEMENT_ARRAY_BUFFER) {
       _glElementBuffer = buffer;
+      _finalizerHandle.glElementBuffer = buffer;
     } else {
       _glOtherBuffer = buffer;
+      _finalizerHandle.glOtherBuffer = buffer;
     }
     _staging = Uint8List(0);
     _valid = true;
+    _webGlBufferFinalizer.attach(this, _finalizerHandle, detach: this);
   }
 
   /// Binds [buffer] to its own [target] for an upload.
@@ -103,16 +132,19 @@ final class WebGlDeviceBuffer extends DeviceBuffer {
   @override
   bool get isValid => _valid;
 
-  /// Deletes the GL buffers. A cached VAO that captured one keeps it alive
-  /// in the driver until that VAO is evicted.
+  /// Deletes the GL buffers and evicts cached VAOs referencing them.
   void _release() {
     if (!_valid) return;
     _valid = false;
+    _webGlBufferFinalizer.detach(this);
+    _gpuContext._forgetVaosOf(_id);
     final gl = _gpuContext._gl;
     if (_glElementBuffer != null) gl.deleteBuffer(_glElementBuffer);
     if (_glOtherBuffer != null) gl.deleteBuffer(_glOtherBuffer);
     _glElementBuffer = null;
     _glOtherBuffer = null;
+    _finalizerHandle.glElementBuffer = null;
+    _finalizerHandle.glOtherBuffer = null;
   }
 
   int get _usage => storageMode == StorageMode.devicePrivate
@@ -150,9 +182,11 @@ final class WebGlDeviceBuffer extends DeviceBuffer {
       gl.bindBuffer(target, buffer);
       if (isElement) {
         _glElementBuffer = buffer;
+        _finalizerHandle.glElementBuffer = buffer;
         gl.bufferData(target, _staging.toJS, _usage);
       } else {
         _glOtherBuffer = buffer;
+        _finalizerHandle.glOtherBuffer = buffer;
         gl.bufferData(
           target,
           (sizeInBytes + _kUniformTailPaddingBytes).toJS,

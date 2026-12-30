@@ -1017,29 +1017,66 @@ base class Scene implements SceneGraph {
       return;
     }
     _disposed = true;
-    // Not disposed, since the last pictures may still be on screen.
-    _presentedImages.clear();
+    _releaseRenderTargets();
+    final pending = _pendingGraphCapture;
+    _pendingGraphCapture = null;
+    pending?.completer.completeError(
+      StateError('The scene was disposed before a frame was captured'),
+    );
+  }
+
+  /// Releases the render targets and cross-frame history textures this scene
+  /// holds without disposing the scene itself.
+  ///
+  /// The scene graph stays intact and allocates fresh targets on its next
+  /// render. Call this when an inactive scene stays cached offscreen (for
+  /// example a cached level or location) so it does not pin GPU memory while
+  /// another scene is on screen.
+  void releaseRenderTargets() {
+    if (_disposed) return;
+    _releaseRenderTargets();
+  }
+
+  void _releaseRenderTargets() {
+    if (_presentedImages.isNotEmpty) {
+      final stale = <ui.Image>[for (final list in _presentedImages) ...list];
+      _presentedImages.clear();
+      if (stale.isNotEmpty) {
+        // The last picture may still be compositing on this frame; dispose on
+        // the next frame once it has been replaced.
+        try {
+          SchedulerBinding.instance.addPostFrameCallback((_) {
+            for (final image in stale) {
+              image.dispose();
+            }
+          });
+        } catch (_) {}
+      }
+    }
     surface.dispose();
     _externalSurface.dispose();
     _disposeTaaStates();
     _irradianceField.dispose();
     _punctualLightBuffer.releaseTextures();
+    _autoExposureState?.dispose();
     _autoExposureState = null;
+    _directionalShadowCache?.dispose();
     _directionalShadowCache = null;
-    _ssgiHistoryColor = null;
+    if (_ssgiHistoryColor != null) {
+      gpu.gpuHost.releaseTexture(_ssgiHistoryColor!);
+      _ssgiHistoryColor = null;
+    }
     _ssgiHistoryViewProjection = null;
     _probeCapturePool?.clear();
     _probeCapturePool = null;
     for (final reflector in renderScene.planarReflectorComponents) {
       reflector.internalDistributeFrame(null);
     }
+    for (final resources in _planarCaptureResources.values) {
+      resources.dispose();
+    }
     _planarCaptureResources.clear();
     debugLastPlanarCapturePasses = const [];
-    final pending = _pendingGraphCapture;
-    _pendingGraphCapture = null;
-    pending?.completer.completeError(
-      StateError('The scene was disposed before a frame was captured'),
-    );
   }
 
   /// The history holders that keep textures across frames, by name.
@@ -1456,6 +1493,9 @@ base class Scene implements SceneGraph {
   }) {
     final reflectors = renderScene.planarReflectorComponents;
     if (reflectors.isEmpty) {
+      for (final resources in _planarCaptureResources.values) {
+        resources.dispose();
+      }
       _planarCaptureResources.clear();
       debugLastPlanarCapturePasses = const [];
       return const [];
@@ -1502,7 +1542,11 @@ base class Scene implements SceneGraph {
           : reflector;
       groups.putIfAbsent(key, () => []).add(reflector);
     }
-    _planarCaptureResources.removeWhere((key, _) => !groups.containsKey(key));
+    _planarCaptureResources.removeWhere((key, resources) {
+      if (groups.containsKey(key)) return false;
+      resources.dispose();
+      return true;
+    });
     if (groups.isEmpty) {
       debugLastPlanarCapturePasses = const [];
       return const [];
@@ -4323,6 +4367,7 @@ base class Scene implements SceneGraph {
             );
         effectiveCascades = shadowCachePlan.cascades;
       } else {
+        _directionalShadowCache?.dispose();
         _directionalShadowCache = null;
       }
       groupShadows
@@ -4920,6 +4965,10 @@ base class Scene implements SceneGraph {
               }
               _warmUpSsgiHistoryColor = texture;
             } else {
+              if (_ssgiHistoryColor != null &&
+                  !identical(_ssgiHistoryColor, texture)) {
+                gpu.gpuHost.releaseTexture(_ssgiHistoryColor!);
+              }
               _ssgiHistoryColor = texture;
             }
           },
@@ -5088,6 +5137,7 @@ base class Scene implements SceneGraph {
         ),
       );
     } else {
+      _autoExposureState?.dispose();
       _autoExposureState = null;
     }
 
@@ -5552,6 +5602,7 @@ class _PlanarCaptureResources {
   gpu.Texture acquire(int width, int height) {
     var texture = _texture;
     if (texture == null || _width != width || _height != height) {
+      if (texture != null) gpu.gpuHost.releaseTexture(texture);
       texture = gpu.gpuContext.createTexture(
         gpu.StorageMode.devicePrivate,
         width,
@@ -5566,6 +5617,16 @@ class _PlanarCaptureResources {
       pool.clear();
     }
     return texture;
+  }
+
+  void dispose() {
+    pool.clear();
+    if (_texture != null) {
+      gpu.gpuHost.releaseTexture(_texture!);
+      _texture = null;
+    }
+    _width = 0;
+    _height = 0;
   }
 }
 

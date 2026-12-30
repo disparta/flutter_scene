@@ -13,6 +13,8 @@ import 'package:flutter_scene/src/render/shadow_cache.dart';
 import 'package:flutter_scene/src/render/shadow_encoder.dart';
 import 'package:flutter_scene/src/render/frame_transients.dart';
 import 'package:flutter_scene/src/render/spot_shadow.dart';
+import 'package:flutter_scene/src/render/transients_execution_native.dart'
+    if (dart.library.js_interop) 'package:flutter_scene/src/render/transients_execution_web.dart';
 import 'package:flutter_scene/src/shaders.dart';
 import 'package:flutter_scene/src/scene_encoder.dart'
     show deferredPipelineBuilds, resolvePipeline;
@@ -224,7 +226,7 @@ class ShadowPass extends RenderGraphPass {
         debugName: 'directional_shadow_map',
       ),
     );
-    final depth = context.texturePool.acquire(
+    final depth = context.texturePool.acquireScoped(
       TransientTextureDescriptor.depth(
         width: layout.width,
         height: layout.height,
@@ -359,6 +361,7 @@ class ShadowPass extends RenderGraphPass {
     }
 
     rendererSubmissions.submit(commandBuffer);
+    context.texturePool.releaseScoped(depth);
     context.blackboard.set(kShadowMapBlackboardKey, color);
     context.blackboard.set(kShadowAtlasLayoutBlackboardKey, layout);
     final spotFrame = _spotShadows;
@@ -395,51 +398,91 @@ class ShadowPass extends RenderGraphPass {
   /// a single render pass encoder), submitted before the atlas buffer so the
   /// composite below reads the fresh content.
   void _renderStaticTiles(RenderGraphContext context, ShadowCachePlan plan) {
-    for (final refresh in plan.refreshes) {
-      final commandBuffer = gpu.gpuContext.createCommandBuffer();
-      final entry = refresh.entry;
-      entry.tile ??= gpu.gpuContext.createTexture(
-        gpu.StorageMode.devicePrivate,
-        _layout.cascadeResolution,
-        _layout.cascadeResolution,
-        format: gpu.PixelFormat.r32Float,
-      );
-      // Every refresh clears it, so one texture serves all the tiles.
-      final depth = plan.cache.tileDepth ??= gpu.gpuContext.createTexture(
-        gpu.StorageMode.deviceTransient,
-        _layout.cascadeResolution,
-        _layout.cascadeResolution,
-        format: gpu.gpuContext.defaultDepthStencilFormat,
-        enableRenderTargetUsage: true,
-        enableShaderReadUsage: false,
-      );
-      final target = gpu.RenderTarget.singleColor(
-        gpu.ColorAttachment(
-          texture: entry.tile!,
-          clearValue: Vector4(1.0, 1.0, 1.0, 1.0),
-        ),
-        depthStencilAttachment: gpu.DepthStencilAttachment(
-          texture: depth,
-          depthClearValue: 1.0,
-        ),
-      );
-      final renderPass = commandBuffer.createRenderPass(target);
-      final encoder = ShadowEncoder(
-        renderPass,
-        context.transientsBuffer,
-        entry.matrix,
-        _casterCameraPosition,
-        _casterFaces,
-        filter: ShadowCasterFilter.staticOnly,
-        casterChannelMask: _casterChannelMask,
-      );
-      final deferred = deferredPipelineBuilds;
-      _renderScene.cull(encoder.frustum, encoder.submitCulled);
-      encoder.flush();
-      rendererSubmissions.submit(commandBuffer);
-      // A sliced warm-up skipped some of its casters, so render it again on
-      // the next frame rather than reuse it.
-      if (deferredPipelineBuilds > deferred) entry.hasContent = false;
+    if (plan.refreshes.isEmpty) return;
+    // On WebGL2 (kImmediateGpuExecution), the FBO cache keys by both color and
+    // depth attachments, so tiles do not need a dedicated persistent depth
+    // texture. Single-cascade layouts alias the atlas pass's depth via the
+    // scoped pool; multi-cascade refreshes release their scratch depth as soon
+    // as the refreshes submit.
+    final bool sameAsAtlas =
+        _layout.width == _layout.cascadeResolution &&
+        _layout.height == _layout.cascadeResolution;
+    gpu.Texture? scopedDepth;
+    gpu.Texture? scratchDepth;
+    if (kImmediateGpuExecution) {
+      if (sameAsAtlas) {
+        scopedDepth = context.texturePool.acquireScoped(
+          TransientTextureDescriptor.depth(
+            width: _layout.cascadeResolution,
+            height: _layout.cascadeResolution,
+            format: gpu.gpuContext.defaultDepthStencilFormat,
+            debugName: 'shadow_cache_tile_depth',
+          ),
+        );
+      } else {
+        scratchDepth = gpu.gpuContext.createTexture(
+          gpu.StorageMode.deviceTransient,
+          _layout.cascadeResolution,
+          _layout.cascadeResolution,
+          format: gpu.gpuContext.defaultDepthStencilFormat,
+          enableRenderTargetUsage: true,
+          enableShaderReadUsage: false,
+        );
+      }
+    }
+    try {
+      for (final refresh in plan.refreshes) {
+        final commandBuffer = gpu.gpuContext.createCommandBuffer();
+        final entry = refresh.entry;
+        entry.tile ??= gpu.gpuContext.createTexture(
+          gpu.StorageMode.devicePrivate,
+          _layout.cascadeResolution,
+          _layout.cascadeResolution,
+          format: gpu.PixelFormat.r32Float,
+        );
+        // Every refresh clears it, so one texture serves all the tiles.
+        final depth =
+            scopedDepth ??
+            scratchDepth ??
+            (plan.cache.tileDepth ??= gpu.gpuContext.createTexture(
+              gpu.StorageMode.deviceTransient,
+              _layout.cascadeResolution,
+              _layout.cascadeResolution,
+              format: gpu.gpuContext.defaultDepthStencilFormat,
+              enableRenderTargetUsage: true,
+              enableShaderReadUsage: false,
+            ));
+        final target = gpu.RenderTarget.singleColor(
+          gpu.ColorAttachment(
+            texture: entry.tile!,
+            clearValue: Vector4(1.0, 1.0, 1.0, 1.0),
+          ),
+          depthStencilAttachment: gpu.DepthStencilAttachment(
+            texture: depth,
+            depthClearValue: 1.0,
+          ),
+        );
+        final renderPass = commandBuffer.createRenderPass(target);
+        final encoder = ShadowEncoder(
+          renderPass,
+          context.transientsBuffer,
+          entry.matrix,
+          _casterCameraPosition,
+          _casterFaces,
+          filter: ShadowCasterFilter.staticOnly,
+          casterChannelMask: _casterChannelMask,
+        );
+        final deferred = deferredPipelineBuilds;
+        _renderScene.cull(encoder.frustum, encoder.submitCulled);
+        encoder.flush();
+        rendererSubmissions.submit(commandBuffer);
+        // A sliced warm-up skipped some of its casters, so render it again on
+        // the next frame rather than reuse it.
+        if (deferredPipelineBuilds > deferred) entry.hasContent = false;
+      }
+    } finally {
+      if (scopedDepth != null) context.texturePool.releaseScoped(scopedDepth);
+      if (scratchDepth != null) gpu.gpuHost.releaseTexture(scratchDepth);
     }
   }
 

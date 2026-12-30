@@ -427,11 +427,14 @@ final class WebGlRenderPass extends RenderPass {
     final gl = _gpuContext._gl;
     final pipeline = _boundPipeline!;
     final key = StringBuffer()..write(identityHashCode(pipeline));
+    final bufferIds = <int>[];
     for (final (view, slot, instanceRate) in _pendingVertexBindings) {
       if (instanceRate) continue;
+      final id = view.buffer.webGl._id;
+      bufferIds.add(id);
       key
         ..write('|')
-        ..write(identityHashCode(view.buffer))
+        ..write(id)
         ..write(':')
         ..write(view.offsetInBytes)
         ..write(':')
@@ -439,18 +442,17 @@ final class WebGlRenderPass extends RenderPass {
     }
     final indexView = needsIndex ? _indexBufferView : null;
     if (indexView != null) {
+      final id = indexView.buffer.webGl._id;
+      bufferIds.add(id);
       key
         ..write('#')
-        ..write(identityHashCode(indexView.buffer))
+        ..write(id)
         ..write(':')
         ..write(indexView.offsetInBytes);
     }
     final cacheKey = key.toString();
-    final cache = _gpuContext._vaoCache;
-    // Remove-and-reinsert keeps the map in least-recently-used order.
-    var vao = cache.remove(cacheKey);
+    var vao = _gpuContext._lookupVao(cacheKey);
     if (vao != null) {
-      cache[cacheKey] = vao;
       gl.bindVertexArray(vao);
     } else {
       vao = gl.createVertexArray();
@@ -466,11 +468,7 @@ final class WebGlRenderPass extends RenderPass {
       indexView?.buffer.webGl._bindForTarget(
         web.WebGL2RenderingContext.ELEMENT_ARRAY_BUFFER,
       );
-      cache[cacheKey] = vao;
-      if (cache.length > WebGlContext._kMaxCachedVaos) {
-        final oldest = cache.keys.first;
-        gl.deleteVertexArray(cache.remove(oldest)!);
-      }
+      _gpuContext._storeVao(cacheKey, vao, bufferIds);
     }
     for (final (view, slot, instanceRate) in _pendingVertexBindings) {
       if (instanceRate) _applyVertexBinding(view, slot);
@@ -1148,6 +1146,10 @@ final class WebGlRenderPass extends RenderPass {
       if (needsResolve) {
         _resolveColor(gl, att.texture, resolve);
       }
+    }
+    if (_vao != null) {
+      gl.deleteVertexArray(_vao);
+      _vao = null;
     }
   }
 

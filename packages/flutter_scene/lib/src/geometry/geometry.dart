@@ -951,6 +951,29 @@ abstract class Geometry {
     );
   }
 
+  /// Releases this geometry's GPU vertex and index buffers immediately instead
+  /// of waiting for garbage collection.
+  ///
+  /// The geometry must not be drawn after this call, and must not share its
+  /// underlying buffers with live geometry (e.g. a shared [GeometryBufferArena]
+  /// or cached template). Calling [dispose] more than once is a no-op.
+  void dispose() {
+    final released = Set<gpu.DeviceBuffer>.identity();
+    for (final stream in _vertexStreams) {
+      if (released.add(stream.buffer)) {
+        gpu.gpuHost.releaseBuffer(stream.buffer);
+      }
+    }
+    final indices = _indices;
+    if (indices != null && released.add(indices.buffer)) {
+      gpu.gpuHost.releaseBuffer(indices.buffer);
+    }
+    _vertexStreams = const [];
+    _indices = null;
+    _vertexCount = 0;
+    _indexCount = 0;
+  }
+
   /// Internal: populate bounds from a tightly packed position list (three
   /// floats per vertex), used by the structure-of-arrays upload path.
   @internal

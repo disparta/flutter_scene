@@ -55,18 +55,31 @@ class IrradianceFieldLayout {
     required this.resolution,
     required this.tilesPerRow,
     required this.tileRows,
+    required this.includeDepthMoments,
   });
 
   /// Builds the layout for [resolution] probes per axis, clamping the probe
   /// counts down until the atlas fits [kMaxIrradianceAtlasDimension].
-  factory IrradianceFieldLayout(Vector3 resolution) {
+  ///
+  /// When [includeDepthMoments] is false (Chebyshev visibility disabled), the
+  /// depth-moment region is omitted and the atlas shrinks to irradiance tile
+  /// width and height.
+  factory IrradianceFieldLayout(
+    Vector3 resolution, {
+    bool includeDepthMoments = true,
+  }) {
     var x = resolution.x.round().clamp(2, 256);
     var y = resolution.y.round().clamp(2, 256);
     var z = resolution.z.round().clamp(2, 256);
     // Shrink the longest axis until the atlas fits. Halving one axis quarters
     // nothing else, so this terminates in a handful of steps.
     while (true) {
-      final layout = IrradianceFieldLayout._forCounts(x, y, z);
+      final layout = IrradianceFieldLayout._forCounts(
+        x,
+        y,
+        z,
+        includeDepthMoments: includeDepthMoments,
+      );
       if (layout != null) return layout;
       if (x >= y && x >= z) {
         x = math.max(2, x ~/ 2);
@@ -76,12 +89,22 @@ class IrradianceFieldLayout {
         z = math.max(2, z ~/ 2);
       }
       if (x == 2 && y == 2 && z == 2) {
-        return IrradianceFieldLayout._forCounts(2, 2, 2)!;
+        return IrradianceFieldLayout._forCounts(
+          2,
+          2,
+          2,
+          includeDepthMoments: includeDepthMoments,
+        )!;
       }
     }
   }
 
-  static IrradianceFieldLayout? _forCounts(int x, int y, int z) {
+  static IrradianceFieldLayout? _forCounts(
+    int x,
+    int y,
+    int z, {
+    required bool includeDepthMoments,
+  }) {
     final probes = x * y * z;
     // A power-of-two tile stride keeps the shader's tile decode a scale and a
     // floor rather than a general integer divide, and a roughly square atlas
@@ -90,8 +113,8 @@ class IrradianceFieldLayout {
     while (tilesPerRow * tilesPerRow < probes) {
       tilesPerRow *= 2;
     }
-    final maxTilesPerRow =
-        kMaxIrradianceAtlasDimension ~/ (kDepthMomentInterior + 2);
+    final widestTile = includeDepthMoments ? depthTile : irradianceTile;
+    final maxTilesPerRow = kMaxIrradianceAtlasDimension ~/ widestTile;
     if (tilesPerRow > maxTilesPerRow) tilesPerRow = maxTilesPerRow;
     if (tilesPerRow < 1) return null;
     final tileRows = (probes + tilesPerRow - 1) ~/ tilesPerRow;
@@ -99,6 +122,7 @@ class IrradianceFieldLayout {
       resolution: Vector3(x.toDouble(), y.toDouble(), z.toDouble()),
       tilesPerRow: tilesPerRow,
       tileRows: tileRows,
+      includeDepthMoments: includeDepthMoments,
     );
     if (layout.atlasWidth > kMaxIrradianceAtlasDimension ||
         layout.atlasHeight > kMaxIrradianceAtlasDimension) {
@@ -115,6 +139,10 @@ class IrradianceFieldLayout {
 
   /// Rows of probe tiles.
   final int tileRows;
+
+  /// Whether the atlas allocates the depth-moment region for Chebyshev
+  /// visibility tests.
+  final bool includeDepthMoments;
 
   /// Total probes in the volume.
   int get probeCount =>
@@ -136,12 +164,12 @@ class IrradianceFieldLayout {
   int get depthOriginY => irradianceOriginY + tileRows * irradianceTile;
 
   /// Atlas width in texels.
-  // TODO(gi-atlas-packing): pack irradiance tiles at double stride or separate
-  // atlas textures to reclaim unused right-half space.
-  int get atlasWidth => tilesPerRow * depthTile;
+  int get atlasWidth =>
+      tilesPerRow * (includeDepthMoments ? depthTile : irradianceTile);
 
   /// Atlas height in texels.
-  int get atlasHeight => depthOriginY + tileRows * depthTile;
+  int get atlasHeight =>
+      includeDepthMoments ? depthOriginY + tileRows * depthTile : depthOriginY;
 
   /// Bytes the atlas occupies at `r16g16b16a16Float`.
   int get atlasBytes => atlasWidth * atlasHeight * 8;
@@ -175,10 +203,12 @@ class IrradianceFieldLayout {
       other is IrradianceFieldLayout &&
       other.resolution == resolution &&
       other.tilesPerRow == tilesPerRow &&
-      other.tileRows == tileRows;
+      other.tileRows == tileRows &&
+      other.includeDepthMoments == includeDepthMoments;
 
   @override
-  int get hashCode => Object.hash(resolution, tilesPerRow, tileRows);
+  int get hashCode =>
+      Object.hash(resolution, tilesPerRow, tileRows, includeDepthMoments);
 }
 
 /// The world-space placement of the probe lattice for one frame.

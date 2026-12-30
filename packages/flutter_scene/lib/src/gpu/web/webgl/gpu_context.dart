@@ -143,8 +143,52 @@ final class WebGlContext extends GpuContext {
   /// Cached vertex-array objects keyed by (pipeline, vertex streams, index
   /// buffer), in least-recently-used order; see WebGlRenderPass._applyVertexState.
   static const int _kMaxCachedVaos = 512;
-  final Map<String, web.WebGLVertexArrayObject> _vaoCache =
-      <String, web.WebGLVertexArrayObject>{};
+  final Map<String, (web.WebGLVertexArrayObject, List<int>)> _vaoCache = {};
+  final Map<int, Set<String>> _bufferVaoKeys = {};
+
+  web.WebGLVertexArrayObject? _lookupVao(String key) {
+    final entry = _vaoCache.remove(key);
+    if (entry == null) return null;
+    _vaoCache[key] = entry;
+    return entry.$1;
+  }
+
+  void _storeVao(
+    String key,
+    web.WebGLVertexArrayObject vao,
+    List<int> bufferIds,
+  ) {
+    _vaoCache[key] = (vao, bufferIds);
+    for (final id in bufferIds) {
+      (_bufferVaoKeys[id] ??= <String>{}).add(key);
+    }
+    if (_vaoCache.length > _kMaxCachedVaos) {
+      _deleteVao(_vaoCache.keys.first);
+    }
+  }
+
+  void _deleteVao(String key) {
+    final entry = _vaoCache.remove(key);
+    if (entry == null) return;
+    _gl.deleteVertexArray(entry.$1);
+    for (final id in entry.$2) {
+      final keys = _bufferVaoKeys[id];
+      if (keys != null) {
+        keys.remove(key);
+        if (keys.isEmpty) _bufferVaoKeys.remove(id);
+      }
+    }
+  }
+
+  /// Deletes every cached VAO that captured [bufferId], so deleting the GL
+  /// buffer can reclaim driver memory immediately.
+  void _forgetVaosOf(int bufferId) {
+    final keys = _bufferVaoKeys.remove(bufferId);
+    if (keys == null) return;
+    for (final key in keys.toList()) {
+      _deleteVao(key);
+    }
+  }
 
   int _maxSupportedAnisotropy = 1;
 
@@ -374,14 +418,13 @@ final class WebGlContext extends GpuContext {
     return _pipelineCache[key] = WebGlRenderPipeline._(this, vertex, fragment);
   }
 
-  // Framebuffer cache, keyed by the attachment textures, so the synchronous
+  // Framebuffer cache, keyed by integer attachment IDs (never strong Texture
+  // references, so dropped textures can still be collected), so the synchronous
   // checkFramebufferStatus round trip runs once per attachment combination
-  // rather than every pass. Releasing a texture drops its entries; the
-  // capacity only bounds targets dropped without a release, and evicts the
-  // least recently used so a frame's working set stays resident.
+  // rather than every pass. Releasing or collecting a texture drops its
+  // entries; the capacity bounds live combinations.
   static const _framebufferCacheCapacity = 256;
-  final Map<(Texture, int, int, Texture?), web.WebGLFramebuffer>
-  _framebufferCache = {};
+  final Map<(int, int, int, int), web.WebGLFramebuffer> _framebufferCache = {};
 
   web.WebGLFramebuffer _framebufferFor(
     Texture color,
@@ -394,7 +437,7 @@ final class WebGlContext extends GpuContext {
       color.isValid && (depth?.isValid ?? true),
       'A released Texture was used as a render target.',
     );
-    final key = (color, mipLevel, slice, depth);
+    final key = (color.webGl._id, mipLevel, slice, depth?.webGl._id ?? 0);
     // Reinserting moves the entry to the end of the map's iteration order,
     // which keeps the first entry the least recently used.
     final cached = _framebufferCache.remove(key);
@@ -406,10 +449,10 @@ final class WebGlContext extends GpuContext {
     return _framebufferCache[key] = create();
   }
 
-  /// Deletes the cached framebuffers that attach [texture].
-  void _forgetFramebuffersOf(Texture texture) {
+  /// Deletes the cached framebuffers that attach [textureId].
+  void _forgetFramebuffersOf(int textureId) {
     _framebufferCache.removeWhere((key, fbo) {
-      if (!identical(key.$1, texture) && !identical(key.$4, texture)) {
+      if (key.$1 != textureId && key.$4 != textureId) {
         return false;
       }
       _gl.deleteFramebuffer(fbo);
