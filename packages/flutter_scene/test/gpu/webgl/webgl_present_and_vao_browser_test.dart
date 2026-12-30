@@ -563,6 +563,19 @@ void main() {
 
       expect(gl.getError(), web.WebGL2RenderingContext.NO_ERROR);
       commands.submit();
+
+      // Releasing a buffer deletes the VAOs that captured it, each once, so
+      // the driver can free it.
+      final vaos = _GlCallSpy(gl as JSObject)
+        ..spy('deleteVertexArray', arity: 1)
+        ..spy('deleteBuffer', arity: 1);
+      addTearDown(vaos.restore);
+      gpu.gpuHost.releaseBuffer(geomBuffer);
+      expect(vaos.counts['deleteBuffer'], 1);
+      expect(vaos.counts['deleteVertexArray'], 3);
+      gpu.gpuHost.releaseBuffer(geomBuffer);
+      expect(vaos.counts['deleteVertexArray'], 3);
+      expect(vaos.counts['deleteBuffer'], 1);
     },
   );
 }

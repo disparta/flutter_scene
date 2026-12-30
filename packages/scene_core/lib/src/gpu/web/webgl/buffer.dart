@@ -1,5 +1,31 @@
 part of '_webgl.dart';
 
+/// The GL objects a [WebGlDeviceBuffer] owns, apart from the wrapper so its
+/// finalizer can delete them. [gl] is the context they were made on, which a
+/// recovery may have replaced since.
+final class _BufferObjects {
+  _BufferObjects(this.context, this.id) : gl = context._gl;
+
+  final WebGlContext context;
+  final int id;
+  web.WebGL2RenderingContext gl;
+  web.WebGLBuffer? element;
+  web.WebGLBuffer? other;
+
+  void delete() {
+    context._forgetVaosOf(id);
+    if (element != null) gl.deleteBuffer(element);
+    if (other != null) gl.deleteBuffer(other);
+    element = null;
+    other = null;
+  }
+}
+
+/// Deletes the GL objects of a buffer collected without a release.
+final Finalizer<_BufferObjects> _bufferFinalizer = Finalizer(
+  (objects) => objects.delete(),
+);
+
 /// A region of GPU-resident memory backed by WebGL2 buffer object(s).
 ///
 /// WebGL2 permanently "types" a buffer the first time it is bound: a buffer
@@ -27,6 +53,7 @@ final class WebGlDeviceBuffer extends DeviceBuffer {
     _staging = Uint8List(sizeInBytes);
     _valid = true;
     _gpuContext._liveBuffers.add(this);
+    _bufferFinalizer.attach(this, _objects, detach: this);
   }
 
   /// A buffer whose single GL role is known up front ([target] is
@@ -47,6 +74,7 @@ final class WebGlDeviceBuffer extends DeviceBuffer {
     _staging = Uint8List(0);
     _valid = true;
     _gpuContext._liveBuffers.add(this);
+    _bufferFinalizer.attach(this, _objects, detach: this);
   }
 
   void _allocateTyped(int target) {
@@ -82,6 +110,7 @@ final class WebGlDeviceBuffer extends DeviceBuffer {
   /// bytes again at its next bind.
   void _revive() {
     if (!_valid) return;
+    _objects.gl = _gpuContext._gl;
     _glElementBuffer = null;
     _glOtherBuffer = null;
     final target = _typedTarget;
@@ -140,8 +169,11 @@ final class WebGlDeviceBuffer extends DeviceBuffer {
     _staging.offsetInBytes,
     _staging.lengthInBytes >> 2,
   );
-  web.WebGLBuffer? _glElementBuffer;
-  web.WebGLBuffer? _glOtherBuffer;
+  late final _BufferObjects _objects = _BufferObjects(_gpuContext, _id);
+  web.WebGLBuffer? get _glElementBuffer => _objects.element;
+  set _glElementBuffer(web.WebGLBuffer? value) => _objects.element = value;
+  web.WebGLBuffer? get _glOtherBuffer => _objects.other;
+  set _glOtherBuffer(web.WebGLBuffer? value) => _objects.other = value;
   bool _valid = false;
 
   @override
@@ -152,16 +184,13 @@ final class WebGlDeviceBuffer extends DeviceBuffer {
   @override
   bool get isValid => _valid;
 
-  /// Deletes the GL buffers. A cached VAO that captured one keeps it alive
-  /// in the driver until that VAO is evicted.
+  /// Deletes the GL buffers, and the cached VAOs that captured one, which
+  /// would keep it alive in the driver.
   void _release() {
     if (!_valid) return;
     _valid = false;
-    final gl = _gpuContext._gl;
-    if (_glElementBuffer != null) gl.deleteBuffer(_glElementBuffer);
-    if (_glOtherBuffer != null) gl.deleteBuffer(_glOtherBuffer);
-    _glElementBuffer = null;
-    _glOtherBuffer = null;
+    _bufferFinalizer.detach(this);
+    _objects.delete();
     _contents = null;
   }
 

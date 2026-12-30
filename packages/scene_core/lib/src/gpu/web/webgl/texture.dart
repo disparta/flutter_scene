@@ -156,6 +156,32 @@ ByteData _alignedBytes(ByteData bytes, int elementBytes) {
   );
 }
 
+/// The GL objects a [WebGlTexture] owns, apart from the wrapper so its
+/// finalizer can delete them. [gl] is the context they were made on, which a
+/// recovery may have replaced since.
+final class _TextureObjects {
+  _TextureObjects(this.context, this.id) : gl = context._gl;
+
+  final WebGlContext context;
+  final int id;
+  web.WebGL2RenderingContext gl;
+  web.WebGLTexture? texture;
+  web.WebGLRenderbuffer? renderbuffer;
+
+  void delete() {
+    context._forgetFramebuffersOf(id);
+    if (texture != null) gl.deleteTexture(texture);
+    if (renderbuffer != null) gl.deleteRenderbuffer(renderbuffer);
+    texture = null;
+    renderbuffer = null;
+  }
+}
+
+/// Deletes the GL objects of a texture collected without a release.
+final Finalizer<_TextureObjects> _textureFinalizer = Finalizer(
+  (objects) => objects.delete(),
+);
+
 final class WebGlTexture extends Texture {
   WebGlTexture._initialize(
     this._gpuContext,
@@ -193,11 +219,12 @@ final class WebGlTexture extends Texture {
     _allocate();
     _valid = true;
     _gpuContext._liveTextures.add(this);
+    _textureFinalizer.attach(this, _objects, detach: this);
   }
 
   void _allocate() {
     final entry = _glFormat;
-    final gl = _gpuContext._gl;
+    final gl = _objects.gl = _gpuContext._gl;
     if (sampleCount == 1) {
       final target = glTarget;
       _texture = gl.createTexture();
@@ -424,8 +451,17 @@ final class WebGlTexture extends Texture {
   double _lastAnisotropy = -1;
 
   late final _GlFormat _glFormat;
-  web.WebGLTexture? _texture;
-  web.WebGLRenderbuffer? _renderbuffer;
+  static int _nextId = 0;
+
+  /// Identifies this texture in framebuffer cache keys; never reused.
+  final int _id = ++_nextId;
+
+  late final _TextureObjects _objects = _TextureObjects(_gpuContext, _id);
+  web.WebGLTexture? get _texture => _objects.texture;
+  set _texture(web.WebGLTexture? value) => _objects.texture = value;
+  web.WebGLRenderbuffer? get _renderbuffer => _objects.renderbuffer;
+  set _renderbuffer(web.WebGLRenderbuffer? value) =>
+      _objects.renderbuffer = value;
   web.WebGLFramebuffer? _externalFramebuffer;
   bool _isExternal = false;
   bool _valid = false;
@@ -450,14 +486,13 @@ final class WebGlTexture extends Texture {
   void _release() {
     if (!_valid) return;
     _valid = false;
-    _gpuContext._forgetFramebuffersOf(this);
-    if (!_isExternal) {
-      final gl = _gpuContext._gl;
-      if (_texture != null) gl.deleteTexture(_texture);
-      if (_renderbuffer != null) gl.deleteRenderbuffer(_renderbuffer);
+    if (_isExternal) {
+      _gpuContext._forgetFramebuffersOf(_id);
+      _texture = null;
+    } else {
+      _textureFinalizer.detach(this);
+      _objects.delete();
     }
-    _texture = null;
-    _renderbuffer = null;
     _externalFramebuffer = null;
     _refillFromSource = null;
     _contents.clear();

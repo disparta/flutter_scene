@@ -609,11 +609,11 @@ final class WebGlRenderPass extends RenderPass {
     indexView?.buffer.webGl._bindForTarget(
       web.WebGL2RenderingContext.ELEMENT_ARRAY_BUFFER,
     );
-    cache[cacheKey] = entry;
-    if (cache.length > WebGlContext._kMaxCachedVaos) {
-      final oldest = cache.keys.first;
-      gl.deleteVertexArray(cache.remove(oldest)!.vao);
-    }
+    _gpuContext._storeVao(cacheKey, entry, [
+      for (final (view, _, instanceRate) in _pendingVertexBindings)
+        if (!instanceRate) view.buffer.webGl._id,
+      if (indexView != null) indexView.buffer.webGl._id,
+    ]);
   }
 
   @override

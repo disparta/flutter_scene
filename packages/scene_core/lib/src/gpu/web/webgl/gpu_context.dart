@@ -176,6 +176,7 @@ final class WebGlContext extends GpuContext {
     _abandonCompletions();
     _framebufferCache.clear();
     _vaoCache.clear();
+    _bufferVaoKeys.clear();
     // A compressed texture needs its extension enabled before it allocates.
     final families = _compressionSupport.keys.toList();
     _compressionSupport.clear();
@@ -336,6 +337,37 @@ final class WebGlContext extends GpuContext {
   /// buffer), in least-recently-used order; see WebGlRenderPass._applyVertexState.
   static const int _kMaxCachedVaos = 512;
   final Map<String, _CachedVao> _vaoCache = <String, _CachedVao>{};
+
+  // The cache keys of the VAOs that captured each buffer, by buffer id.
+  final Map<int, Set<String>> _bufferVaoKeys = {};
+
+  /// Caches [entry], which captured the buffers with ids [bufferIds].
+  void _storeVao(String key, _CachedVao entry, List<int> bufferIds) {
+    entry.bufferIds = bufferIds;
+    _vaoCache[key] = entry;
+    for (final id in bufferIds) {
+      (_bufferVaoKeys[id] ??= {}).add(key);
+    }
+    if (_vaoCache.length > _kMaxCachedVaos) _deleteVao(_vaoCache.keys.first);
+  }
+
+  void _deleteVao(String key) {
+    final entry = _vaoCache.remove(key);
+    if (entry == null) return;
+    _gl.deleteVertexArray(entry.vao);
+    for (final id in entry.bufferIds) {
+      final keys = _bufferVaoKeys[id];
+      if (keys == null) continue;
+      keys.remove(key);
+      if (keys.isEmpty) _bufferVaoKeys.remove(id);
+    }
+  }
+
+  /// Deletes the cached VAOs that captured the buffer with id [bufferId], so
+  /// the driver can free the buffer once it is deleted.
+  void _forgetVaosOf(int bufferId) {
+    _bufferVaoKeys.remove(bufferId)?.toList().forEach(_deleteVao);
+  }
 
   int _maxSupportedAnisotropy = 1;
 
@@ -624,13 +656,14 @@ final class WebGlContext extends GpuContext {
     return _pipelineCache[key] = WebGlRenderPipeline._(this, vertex, fragment);
   }
 
-  // Framebuffer cache, keyed by the attachment textures, so the synchronous
-  // checkFramebufferStatus round trip runs once per attachment combination
-  // rather than every pass. Single-color passes use a record key to avoid
-  // extra allocations; multi-color (MRT) passes use [_MultiAttachmentFboKey].
-  // Releasing a texture drops its entries; the capacity only bounds targets
-  // dropped without a release, and evicts the least recently used so a frame's
-  // working set stays resident.
+  // Framebuffer cache, keyed by the attachment textures' ids, so the
+  // synchronous checkFramebufferStatus round trip runs once per attachment
+  // combination rather than every pass. A key never holds a texture, which
+  // would keep a dropped one from being collected. Single-color passes use a
+  // record key to avoid extra allocations; multi-color (MRT) passes use
+  // [_MultiAttachmentFboKey]. Releasing or collecting a texture drops its
+  // entries; the capacity bounds live combinations, evicting the least
+  // recently used so a frame's working set stays resident.
   static const _framebufferCacheCapacity = 256;
   final Map<Object, web.WebGLFramebuffer> _framebufferCache = {};
 
@@ -645,7 +678,12 @@ final class WebGlContext extends GpuContext {
       color.isValid && (depth?.isValid ?? true),
       'A released Texture was used as a render target.',
     );
-    return _framebufferForKey((color, mipLevel, slice, depth), create);
+    return _framebufferForKey((
+      color.webGl._id,
+      mipLevel,
+      slice,
+      depth?.webGl._id ?? 0,
+    ), create);
   }
 
   web.WebGLFramebuffer _multiFramebufferFor(
@@ -659,8 +697,9 @@ final class WebGlContext extends GpuContext {
       'A released Texture was used as a render target.',
     );
     final key = _MultiAttachmentFboKey([
-      for (final a in colorAttachments) (a.texture, a.mipLevel, a.slice),
-    ], depth);
+      for (final a in colorAttachments)
+        (a.texture.webGl._id, a.mipLevel, a.slice),
+    ], depth?.webGl._id ?? 0);
     return _framebufferForKey(key, create);
   }
 
@@ -679,13 +718,14 @@ final class WebGlContext extends GpuContext {
     return _framebufferCache[key] = create();
   }
 
-  /// Deletes the cached framebuffers that attach [texture].
-  void _forgetFramebuffersOf(Texture texture) {
+  /// Deletes the cached framebuffers that attach the texture with id
+  /// [textureId].
+  void _forgetFramebuffersOf(int textureId) {
     _framebufferCache.removeWhere((key, fbo) {
       final matches = switch (key) {
-        (Texture color, int _, int _, Texture? depth) =>
-          identical(color, texture) || identical(depth, texture),
-        _MultiAttachmentFboKey() => key.containsTexture(texture),
+        (int color, int _, int _, int depth) =>
+          color == textureId || depth == textureId,
+        _MultiAttachmentFboKey() => key.containsTexture(textureId),
         _ => false,
       };
       if (!matches) return false;
@@ -1102,6 +1142,9 @@ final class _CachedVao {
   _CachedVao(this.vao);
 
   final web.WebGLVertexArrayObject vao;
+
+  /// The buffers its cache key names.
+  List<int> bufferIds = const [];
   final Map<int, (int, int)> _instanceBindings = {};
 
   bool matchesInstanceBinding(int slot, BufferView view) {
@@ -1123,34 +1166,28 @@ final class _MultiAttachmentFboKey {
   _MultiAttachmentFboKey(this.colors, this.depth)
     : hashCode = Object.hash(Object.hashAll(colors), depth);
 
-  final List<(Texture, int, int)> colors;
-  final Texture? depth;
+  /// Each color attachment's texture id, mip level and slice.
+  final List<(int, int, int)> colors;
+
+  /// The depth texture's id, or 0 without one.
+  final int depth;
 
   @override
   final int hashCode;
 
-  bool containsTexture(Texture texture) {
-    if (identical(depth, texture)) return true;
-    for (final (color, _, _) in colors) {
-      if (identical(color, texture)) return true;
-    }
-    return false;
-  }
+  bool containsTexture(int textureId) =>
+      depth == textureId || colors.any((color) => color.$1 == textureId);
 
   @override
   bool operator ==(Object other) {
     if (other is! _MultiAttachmentFboKey ||
         other.hashCode != hashCode ||
-        !identical(other.depth, depth) ||
+        other.depth != depth ||
         other.colors.length != colors.length) {
       return false;
     }
     for (var i = 0; i < colors.length; i++) {
-      final a = colors[i];
-      final b = other.colors[i];
-      if (!identical(a.$1, b.$1) || a.$2 != b.$2 || a.$3 != b.$3) {
-        return false;
-      }
+      if (colors[i] != other.colors[i]) return false;
     }
     return true;
   }
