@@ -415,15 +415,14 @@ base class Scene implements SceneGraph {
       store.dispose();
     }
     _irradianceField.invalidate();
-    _autoExposureState = null;
+    _dropAutoExposure();
     _directionalShadowCache?.dispose();
     _directionalShadowCache = null;
     _spotShadowCache?.dispose();
     _spotShadowCache = null;
     _pointShadowCache?.dispose();
     _pointShadowCache = null;
-    _ssgiHistoryColor = null;
-    _ssgiHistoryViewProjection = null;
+    _dropSsgiHistory();
     for (final probe in renderScene.reflectionProbeComponents) {
       probe.internalClearCapture();
       probe.internalTimeSliceFaceIndex = 0;
@@ -1249,6 +1248,37 @@ base class Scene implements SceneGraph {
     _disposed = true;
     removeMaterialMutationListener(_materialListener);
     _releasePace(notify: false);
+    _releaseRenderTargets();
+    final pending = _pendingGraphCapture;
+    _pendingGraphCapture = null;
+    _graphCaptureTimeout?.cancel();
+    _graphCaptureTimeout = null;
+    pending?.completer.completeError(
+      StateError('The scene was disposed before a frame was captured'),
+    );
+  }
+
+  /// Releases the render targets, shadow tiles and cross-frame history this
+  /// scene holds, without disposing it.
+  ///
+  /// The scene graph stays as it is, and the next render allocates fresh
+  /// targets. Call it on a scene kept around off screen (a cached level or
+  /// location), so it holds no GPU memory beyond its own content while
+  /// another scene draws. Temporal effects start over, and the irradiance
+  /// field refills.
+  /// {@category Rendering}
+  void releaseRenderTargets() {
+    _checkNotDisposed('releaseRenderTargets');
+    _releaseRenderTargets();
+  }
+
+  /// Lets go of the images a presenter handed out for this scene, set by the
+  /// presenter that keeps them.
+  @internal
+  void Function()? onRenderTargetsReleased;
+
+  void _releaseRenderTargets() {
+    onRenderTargetsReleased?.call();
     surface.dispose();
     _externalSurface.dispose();
     _disposeTaaStates();
@@ -1256,15 +1286,14 @@ base class Scene implements SceneGraph {
     _disposeSvgfStates();
     _irradianceField.dispose();
     _punctualLightBuffer.releaseTextures();
-    _autoExposureState = null;
+    _dropAutoExposure();
     _directionalShadowCache?.dispose();
     _directionalShadowCache = null;
     _spotShadowCache?.dispose();
     _spotShadowCache = null;
     _pointShadowCache?.dispose();
     _pointShadowCache = null;
-    _ssgiHistoryColor = null;
-    _ssgiHistoryViewProjection = null;
+    _dropSsgiHistory();
     _probeCapturePool?.clear();
     _probeCapturePool = null;
     _liveTextureMipPool?.clear();
@@ -1273,15 +1302,27 @@ base class Scene implements SceneGraph {
     for (final reflector in renderScene.planarReflectorComponents) {
       reflector.internalDistributeFrame(null);
     }
-    _planarCaptureResources.clear();
+    _dropPlanarCaptures();
     debugLastPlanarCapturePasses = const [];
-    final pending = _pendingGraphCapture;
-    _pendingGraphCapture = null;
-    _graphCaptureTimeout?.cancel();
-    _graphCaptureTimeout = null;
-    pending?.completer.completeError(
-      StateError('The scene was disposed before a frame was captured'),
-    );
+  }
+
+  void _dropAutoExposure() {
+    _autoExposureState?.dispose();
+    _autoExposureState = null;
+  }
+
+  void _dropSsgiHistory() {
+    final color = _ssgiHistoryColor;
+    if (color != null) gpu.gpuHost.releaseTexture(color);
+    _ssgiHistoryColor = null;
+    _ssgiHistoryViewProjection = null;
+  }
+
+  void _dropPlanarCaptures() {
+    for (final resources in _planarCaptureResources.values) {
+      resources.dispose();
+    }
+    _planarCaptureResources.clear();
   }
 
   /// The history holders that keep textures across frames, by name.
@@ -1809,7 +1850,7 @@ base class Scene implements SceneGraph {
   }) {
     final reflectors = renderScene.planarReflectorComponents;
     if (reflectors.isEmpty) {
-      _planarCaptureResources.clear();
+      _dropPlanarCaptures();
       debugLastPlanarCapturePasses = const [];
       return const [];
     }
@@ -1853,7 +1894,11 @@ base class Scene implements SceneGraph {
           : reflector;
       groups.putIfAbsent(key, () => []).add(reflector);
     }
-    _planarCaptureResources.removeWhere((key, _) => !groups.containsKey(key));
+    _planarCaptureResources.removeWhere((key, resources) {
+      if (groups.containsKey(key)) return false;
+      resources.dispose();
+      return true;
+    });
     if (groups.isEmpty) {
       debugLastPlanarCapturePasses = const [];
       return const [];
@@ -6391,6 +6436,10 @@ base class Scene implements SceneGraph {
               }
               _warmUpSsgiHistoryColor = texture;
             } else {
+              final previous = _ssgiHistoryColor;
+              if (previous != null && !identical(previous, texture)) {
+                gpu.gpuHost.releaseTexture(previous);
+              }
               _ssgiHistoryColor = texture;
             }
           },
@@ -6641,7 +6690,7 @@ base class Scene implements SceneGraph {
         ),
       );
     } else {
-      _autoExposureState = null;
+      _dropAutoExposure();
     }
 
     // Bloom runs in HDR before the resolve, which composites it back in.
@@ -7246,6 +7295,7 @@ class _PlanarCaptureResources {
         _width != width ||
         _height != height ||
         _mipCount != mipCount) {
+      if (texture != null) gpu.gpuHost.releaseTexture(texture);
       texture = gpu.gpuContext.createTexture(
         gpu.StorageMode.devicePrivate,
         width,
@@ -7262,6 +7312,15 @@ class _PlanarCaptureResources {
       pool.clear();
     }
     return texture;
+  }
+
+  void dispose() {
+    pool.clear();
+    final texture = _texture;
+    if (texture != null) gpu.gpuHost.releaseTexture(texture);
+    _texture = null;
+    _width = 0;
+    _height = 0;
   }
 }
 

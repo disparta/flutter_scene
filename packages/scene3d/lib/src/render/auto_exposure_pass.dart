@@ -95,6 +95,16 @@ class AutoExposureState {
     }
     return texture;
   }
+
+  /// Releases the persistent adaptation textures.
+  void dispose() {
+    for (final texture in [_a, _b]) {
+      if (texture != null) gpu.gpuHost.releaseTexture(texture);
+    }
+    _a = null;
+    _b = null;
+    _hasAdaptedFactor = false;
+  }
 }
 
 /// Meters the HDR scene color and eases the adapted exposure factor toward

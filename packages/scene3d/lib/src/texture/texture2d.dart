@@ -152,6 +152,14 @@ class Texture2D implements TextureSource {
   final gpu.Texture _texture;
   final gpu.SamplerOptions _sampler;
 
+  /// Releases this texture's GPU allocation now, instead of when the garbage
+  /// collector finds it.
+  ///
+  /// Nothing may sample it afterwards. Calling it again does nothing.
+  void dispose() {
+    if (_texture.isValid) gpu.gpuHost.releaseTexture(_texture);
+  }
+
   /// The underlying GPU texture, for advanced/interop use.
   gpu.Texture get gpuTexture => _texture;
 

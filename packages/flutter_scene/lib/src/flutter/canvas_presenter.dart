@@ -1,5 +1,6 @@
 import 'dart:ui' as ui;
 
+import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:scene_core/src/base/geometry.dart';
 import 'package:scene3d/src/camera.dart';
 import 'package:flutter_scene/src/flutter/flutter_host.dart';
@@ -20,6 +21,22 @@ final Expando<List<List<ui.Image>>> _presentedImages = Expando(
 // that has been replaced. Disposing frees a web image's bitmap without
 // waiting for the collector.
 const int _keptPresentedImages = 3;
+
+// Disposes the images kept for [scene] once the frame being built is over,
+// since its picture may already draw them.
+void _releasePresentedImages(Scene scene) {
+  final views = _presentedImages[scene];
+  if (views == null) return;
+  _presentedImages[scene] = null;
+  scene.onRenderTargetsReleased = null;
+  SchedulerBinding.instance.addPostFrameCallback((_) {
+    for (final images in views) {
+      for (final image in images) {
+        image.dispose();
+      }
+    }
+  });
+}
 
 /// Draws a scene's views onto a Flutter canvas.
 final class CanvasViewPresenter implements ViewPresenter {
@@ -48,11 +65,17 @@ final class CanvasViewPresenter implements ViewPresenter {
     );
   }
 
+  // An empty store for [scene]'s images, let go with its render targets.
+  static List<List<ui.Image>> _keepImagesFor(Scene scene) {
+    scene.onRenderTargetsReleased = () => _releasePresentedImages(scene);
+    return [];
+  }
+
   // [texture] as an image for view [viewIndex], disposing that view's images
   // older than [_keptPresentedImages].
   ui.Image _imageOf(gpu.Texture texture, int viewIndex) {
     final image = gpu.gpuHost.textureToImage(texture) as ui.Image;
-    final views = _presentedImages[scene] ??= [];
+    final views = _presentedImages[scene] ??= _keepImagesFor(scene);
     while (views.length <= viewIndex) {
       views.add([]);
     }

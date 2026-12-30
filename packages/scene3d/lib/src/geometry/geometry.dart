@@ -1033,6 +1033,30 @@ abstract class Geometry {
     );
   }
 
+  /// Releases this geometry's GPU vertex, index and custom attribute buffers
+  /// now, instead of when the garbage collector finds them.
+  ///
+  /// The geometry must not be drawn afterwards, and must not share its buffers
+  /// with a geometry that still is (a packed buffer handed to [setVertices], or
+  /// a cached template). Calling it again does nothing.
+  void dispose() {
+    final released = Set<gpu.DeviceBuffer>.identity();
+    for (final view in [
+      ..._vertexStreams,
+      ?_indices,
+      for (final attribute in _customAttributes.values) attribute.view,
+    ]) {
+      if (released.add(view.buffer)) gpu.gpuHost.releaseBuffer(view.buffer);
+    }
+    _vertexStreams = const [];
+    _customAttributes.clear();
+    _resolved.clear();
+    _indices = null;
+    _debugEdges = null;
+    _vertexCount = 0;
+    _indexCount = 0;
+  }
+
   /// Internal: populate bounds from a tightly packed position list (three
   /// floats per vertex), used by the structure-of-arrays upload path.
   @internal

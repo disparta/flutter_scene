@@ -1067,9 +1067,11 @@ base class EnvironmentMap {
     // this its remaining bands keep costing GPU time for an image nothing
     // samples any more.
     _radianceFill?.cancel();
+    final cold = _prefilteredRadianceTexture;
     final fill = _buildRadiance(source, sourceIsLinear: isLinear);
     _radianceFill = fill;
     _prefilteredRadianceTexture = fill.texture;
+    if (!identical(cold, fill.texture)) gpu.gpuHost.releaseTexture(cold);
     _restoreRadianceWith(_rebakeOnRestoredContext);
   }
 

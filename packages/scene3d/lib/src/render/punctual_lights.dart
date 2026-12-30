@@ -272,6 +272,7 @@ class _TextureRing {
 
   gpu.Texture acquire(int width, int height) {
     if (width != _width || height != _height) {
+      // Not released: a view encoded this frame may still bind them.
       _ring.fillRange(0, _ring.length, null);
       _contents.fillRange(0, _contents.length, null);
       _width = width;
@@ -291,6 +292,7 @@ class _TextureRing {
 
   /// Drops every texture, so the next [acquire] allocates again.
   void clear() {
+    _ring.nonNulls.forEach(gpu.gpuHost.releaseTexture);
     _ring.fillRange(0, _ring.length, null);
     _contents.fillRange(0, _contents.length, null);
   }

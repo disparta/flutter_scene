@@ -108,7 +108,7 @@ base class Skin {
     // Drop the ring if the texture size changed (joint count is fixed
     // after construction, so this normally never triggers).
     if (dimensionSize != _jointsTextureDimension) {
-      _jointsTextureRing.fillRange(0, _jointsTextureRing.length, null);
+      dispose();
       _jointsTextureDimension = dimensionSize;
       _jointMatrixFloats = null;
       _drawnFloats = null;
@@ -254,6 +254,17 @@ base class Skin {
         _jointsTextureRingSize;
     return _jointsTextureRing[prevSlot] ??
         _jointsTextureRing[_jointsTextureRingCursor]!;
+  }
+
+  /// Releases the joint matrix textures now, instead of when the garbage
+  /// collector finds them. A skin drawn again afterwards makes new ones.
+  void dispose() {
+    for (var i = 0; i < _jointsTextureRing.length; i++) {
+      final texture = _jointsTextureRing[i];
+      if (texture != null) gpu.gpuHost.releaseTexture(texture);
+      _jointsTextureRing[i] = null;
+    }
+    _uploadPending = false;
   }
 }
 

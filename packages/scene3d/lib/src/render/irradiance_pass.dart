@@ -218,6 +218,18 @@ class IrradianceFieldState {
   }
 
   void _releaseTextures() {
+    for (final texture in [
+      _historyA,
+      _historyB,
+      _sampled,
+      _irradianceAccumulator,
+      _depthAccumulator,
+      _sampleGeometry,
+      _sampleRadiance,
+      _shTexture,
+    ]) {
+      if (texture != null) gpu.gpuHost.releaseTexture(texture);
+    }
     _historyA = null;
     _historyB = null;
     _sampled = null;

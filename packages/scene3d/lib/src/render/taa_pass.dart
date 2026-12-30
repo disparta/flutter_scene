@@ -75,6 +75,7 @@ class TaaHistoryState {
 
   void ensureSize(int width, int height) {
     if (_width == width && _height == height && _historyA != null) return;
+    _releaseTextures();
     _width = width;
     _height = height;
     _historyA = gpu.gpuContext.createTexture(
@@ -114,10 +115,17 @@ class TaaHistoryState {
     _hasHistory = false;
   }
 
-  void dispose() {
+  void _releaseTextures() {
+    for (final texture in [_historyA, _historyB, _previousLinearDepth]) {
+      if (texture != null) gpu.gpuHost.releaseTexture(texture);
+    }
     _historyA = null;
     _historyB = null;
     _previousLinearDepth = null;
+  }
+
+  void dispose() {
+    _releaseTextures();
     _hasHistory = false;
     _width = 0;
     _height = 0;

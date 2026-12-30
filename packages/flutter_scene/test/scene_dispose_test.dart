@@ -2,6 +2,7 @@
 // unreachable at the call, and the scene refuses to render afterwards.
 // GPU-gated; rendering a frame needs a device.
 
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter_scene/scene.dart';
@@ -127,6 +128,66 @@ void main() {
     scene.dispose();
 
     expect(scene.debugHeldHistoryTargets, isEmpty);
+  });
+
+  testWidgets('releaseRenderTargets empties the scene, which renders again', (
+    tester,
+  ) async {
+    await tester.runAsync(Scene.initializeStaticResources);
+    final scene = Scene()
+      ..antiAliasingMode = AntiAliasingMode.taa
+      ..directionalLight = DirectionalLight(castsShadow: true)
+      ..add(_cube()..shadowStatic = true)
+      ..add(_mirror(_MirrorMaterial()))
+      ..add(Node()..addComponent(PointLightComponent(PointLight())));
+    addTearDown(scene.dispose);
+    scene.globalIllumination.enabled = true;
+    scene.autoExposure.enabled = true;
+    scene.maxGpuFramesInFlight = 0;
+    _renderViews(scene);
+    _renderViews(scene);
+    final held = scene.debugHeldHistoryTargets;
+    expect(held, containsAll(<String>['taa', 'irradiance', 'shadowCache']));
+    expect(scene.onRenderTargetsReleased, isNotNull);
+
+    scene.releaseRenderTargets();
+
+    expect(scene.isDisposed, isFalse);
+    expect(scene.surface.debugHeldTextureCount, 0);
+    expect(scene.debugHeldHistoryTargets, isEmpty);
+    // The images the canvas presenter kept go after the frame that may draw
+    // them.
+    expect(scene.onRenderTargetsReleased, isNull);
+    await tester.pump();
+
+    _renderViews(scene);
+    _renderViews(scene);
+    expect(scene.surface.debugHeldTextureCount, greaterThan(0));
+    expect(scene.debugHeldHistoryTargets, held);
+    expect(scene.onRenderTargetsReleased, isNotNull);
+  });
+
+  test('a disposed geometry, texture and skin hold nothing', () {
+    final geometry = CuboidGeometry(Vector3.all(1))
+      ..setCustomAttribute('tint', Float32List(24 * 4), components: 4);
+    expect(geometry.vertexStreamCount, greaterThan(1));
+    geometry
+      ..dispose()
+      ..dispose();
+    expect(geometry.vertexStreamCount, 0);
+    expect(geometry.hasCustomAttributes, isFalse);
+
+    Texture2D.fromPixels(Uint8List(4), 1, 1)
+      ..dispose()
+      ..dispose();
+
+    final skin = Skin()
+      ..joints.add(Node())
+      ..inverseBindMatrices.add(Matrix4.identity());
+    final before = skin.getJointsTexture();
+    skin.dispose();
+    skin.flushJointsUpload();
+    expect(skin.getJointsTexture(), isNot(same(before)));
   });
 
   test('dispose clears the planar frame routed to a mirror material', () async {
