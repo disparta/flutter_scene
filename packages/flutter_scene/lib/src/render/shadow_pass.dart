@@ -399,36 +399,36 @@ class ShadowPass extends RenderGraphPass {
   /// composite below reads the fresh content.
   void _renderStaticTiles(RenderGraphContext context, ShadowCachePlan plan) {
     if (plan.refreshes.isEmpty) return;
-    // On WebGL2 (kImmediateGpuExecution), the FBO cache keys by both color and
-    // depth attachments, so tiles do not need a dedicated persistent depth
-    // texture. Single-cascade layouts alias the atlas pass's depth via the
-    // scoped pool; multi-cascade refreshes release their scratch depth as soon
-    // as the refreshes submit.
+    // The tiles need no depth texture of their own. A single-cascade layout
+    // borrows the atlas pass's depth through the scoped pool on every backend:
+    // both passes clear it on load and nothing samples it. With more cascades
+    // the tile is smaller than the atlas; WebGL2 (kImmediateGpuExecution,
+    // whose FBO cache keys by color and depth) then uses a scratch depth it
+    // releases as soon as the refreshes submit, and the rest keep one in the
+    // cache.
     final bool sameAsAtlas =
         _layout.width == _layout.cascadeResolution &&
         _layout.height == _layout.cascadeResolution;
     gpu.Texture? scopedDepth;
     gpu.Texture? scratchDepth;
-    if (kImmediateGpuExecution) {
-      if (sameAsAtlas) {
-        scopedDepth = context.texturePool.acquireScoped(
-          TransientTextureDescriptor.depth(
-            width: _layout.cascadeResolution,
-            height: _layout.cascadeResolution,
-            format: gpu.gpuContext.defaultDepthStencilFormat,
-            debugName: 'shadow_cache_tile_depth',
-          ),
-        );
-      } else {
-        scratchDepth = gpu.gpuContext.createTexture(
-          gpu.StorageMode.deviceTransient,
-          _layout.cascadeResolution,
-          _layout.cascadeResolution,
+    if (sameAsAtlas) {
+      scopedDepth = context.texturePool.acquireScoped(
+        TransientTextureDescriptor.depth(
+          width: _layout.cascadeResolution,
+          height: _layout.cascadeResolution,
           format: gpu.gpuContext.defaultDepthStencilFormat,
-          enableRenderTargetUsage: true,
-          enableShaderReadUsage: false,
-        );
-      }
+          debugName: 'shadow_cache_tile_depth',
+        ),
+      );
+    } else if (kImmediateGpuExecution) {
+      scratchDepth = gpu.gpuContext.createTexture(
+        gpu.StorageMode.deviceTransient,
+        _layout.cascadeResolution,
+        _layout.cascadeResolution,
+        format: gpu.gpuContext.defaultDepthStencilFormat,
+        enableRenderTargetUsage: true,
+        enableShaderReadUsage: false,
+      );
     }
     try {
       for (final refresh in plan.refreshes) {
