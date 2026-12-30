@@ -114,10 +114,10 @@ class Surface {
   /// targets of sizes other than the current one, returning the bytes
   /// released.
   ///
-  /// The swapchain color ring is left alone. The compositor may still be
-  /// reading the texture most recently issued, and it is two textures against
-  /// a pool holding the shadow atlas, scene color, depth and the post-process
-  /// chain.
+  /// The swapchain color ring is forgotten without being released, so the
+  /// texture the compositor may still be reading lives until it is done. The
+  /// next frame allocates a new ring (see [_ViewSurface.shed] for why the old
+  /// one cannot be drawn into again).
   @internal
   int shedViewRenderTargets() {
     var bytes = 0;
@@ -233,14 +233,28 @@ class _ViewSurface {
   }
 
   /// Drops every transient attachment and the other sizes' targets,
-  /// returning the attachment bytes released. The current swapchain ring
-  /// stays, since the compositor may still be reading its latest texture.
+  /// returning the attachment bytes released.
+  ///
+  /// The current swapchain ring is forgotten too, without being released:
+  /// the compositor may still be reading its latest texture, which lives
+  /// until that reference goes. It cannot be kept for drawing, because a
+  /// direct scene pass renders into it with a pooled depth attachment, and
+  /// the Vulkan backend caches one framebuffer per color texture without
+  /// checking the other attachments. A kept texture would go on using the
+  /// framebuffer that points at the depth texture dropped here, which
+  /// crashes the Mali driver in `vkCmdBeginRenderPass` once it is freed.
   int shed() {
     final bytes = residentBytes;
     while (_sizes.length > 1) {
       _sizes.removeAt(0).release();
     }
-    _sizes.lastOrNull?.pool.clear();
+    final current = _sizes.lastOrNull;
+    if (current != null) {
+      current.pool.clear();
+      current.swapchainColors.clear();
+      current.cursor = 0;
+      _lastIssued = null;
+    }
     return bytes;
   }
 
