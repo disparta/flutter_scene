@@ -6988,6 +6988,7 @@ base class Scene implements SceneGraph {
           center: center,
           extents: extents,
           resolution: resolution,
+          needsDepthMoments: traced,
         )) {
       return null;
     }
@@ -7081,6 +7082,7 @@ base class Scene implements SceneGraph {
 
     final atlas = _irradianceField.sampledAtlas;
     if (atlas == null) return null;
+    final layout = _irradianceField.layout!;
     final sh = quality.sphericalHarmonics;
     // A held atlas was reduced on the frame that solved it, unless the
     // receiver changed since.
@@ -7091,11 +7093,15 @@ base class Scene implements SceneGraph {
     return IrradianceFieldBinding(
       atlas: atlas,
       shTexture: sh ? _irradianceField.ensureShTexture() : null,
-      layout: _irradianceField.layout!,
+      layout: layout,
       placement: _irradianceField.placement!,
       intensity: settings.intensity,
       shadowBias: settings.shadowBias,
-      visibility: settings.visibility.clamp(0.0, 1.0),
+      // A held field solved without depth moments has none to test against
+      // until the next solve.
+      visibility: layout.includeDepthMoments
+          ? settings.visibility.clamp(0.0, 1.0)
+          : 0.0,
       visibilityBias: settings.visibilityBias,
     );
   }

@@ -70,6 +70,8 @@ class IrradianceFieldState {
   /// The irradiance and depth-moment accumulators the blend reads, which a
   /// feed fills each frame. Null before the first update.
   gpu.Texture? get irradianceAccumulator => _irradianceAccumulator;
+
+  /// Null while the layout has no depth-moment region.
   gpu.Texture? get depthAccumulator => _depthAccumulator;
 
   /// This frame's lattice placement, or null before the first update.
@@ -114,13 +116,20 @@ class IrradianceFieldState {
 
   /// Recomputes the layout and placement for this frame, reallocating when
   /// the grid changed. Returns false when the field cannot run.
+  ///
+  /// [needsDepthMoments] keeps the depth-moment region even when the settings
+  /// switch the visibility test off, for a feed that fills it regardless.
   bool update({
     required GlobalIlluminationSettings settings,
     required Vector3 center,
     required Vector3 extents,
     Vector3? resolution,
+    bool needsDepthMoments = false,
   }) {
-    final layout = IrradianceFieldLayout(resolution ?? settings.resolution);
+    final layout = IrradianceFieldLayout(
+      resolution ?? settings.resolution,
+      includeDepthMoments: needsDepthMoments || settings.visibility > 0,
+    );
     final placement = planIrradianceGrid(
       center: center,
       extents: extents,
@@ -258,10 +267,12 @@ class IrradianceFieldState {
       layout.injectionIrradianceWidth,
       layout.injectionIrradianceHeight,
     );
-    _depthAccumulator = create(
-      layout.injectionDepthWidth,
-      layout.injectionDepthHeight,
-    );
+    if (layout.includeDepthMoments) {
+      _depthAccumulator = create(
+        layout.injectionDepthWidth,
+        layout.injectionDepthHeight,
+      );
+    }
     // One 8x8 block of screen samples per probe, the irradiance tile's size.
     _sampleGeometry = create(
       layout.injectionIrradianceWidth,
@@ -276,7 +287,7 @@ class IrradianceFieldState {
     _clearTexture(_historyB!);
     _clearTexture(_sampled!);
     _clearTexture(_irradianceAccumulator!);
-    _clearTexture(_depthAccumulator!);
+    if (_depthAccumulator case final depth?) _clearTexture(depth);
   }
 
   static void _clearTexture(gpu.Texture texture, [Vector4? clearValue]) {
@@ -366,7 +377,9 @@ class IrradianceInjectPass extends RenderGraphPass {
     if (layout == null || placement == null) return;
     if (radiance == null) {
       IrradianceFieldState._clearTexture(state._irradianceAccumulator!);
-      IrradianceFieldState._clearTexture(state._depthAccumulator!);
+      if (state._depthAccumulator case final depth?) {
+        IrradianceFieldState._clearTexture(depth);
+      }
       return;
     }
     final depthNormal = context.blackboard.get<gpu.Texture>(
@@ -456,12 +469,8 @@ class IrradianceInjectPass extends RenderGraphPass {
         kIrradianceInterior,
         0.0,
       ),
-      (
-        state._depthAccumulator!,
-        IrradianceFieldLayout.depthTile,
-        kDepthMomentInterior,
-        1.0,
-      ),
+      if (state._depthAccumulator case final depth?)
+        (depth, IrradianceFieldLayout.depthTile, kDepthMomentInterior, 1.0),
     ]) {
       final gather = Float32List(12)
         ..[0] = tile.toDouble()
@@ -657,7 +666,7 @@ class IrradianceBlendPass extends RenderGraphPass {
     // Depth-moment region. Its retention is deliberately decoupled from the
     // irradiance change detector; coupling them makes the visibility term
     // move whenever the lighting does.
-    {
+    if (state._depthAccumulator case final depthAccumulator?) {
       final info = Float32List(20);
       info[0] = retention;
       info[1] = IrradianceFieldLayout.depthTile.toDouble();
@@ -682,7 +691,7 @@ class IrradianceBlendPass extends RenderGraphPass {
       bindVertexBufferCompat(renderPass, _fullscreenView, 6);
       renderPass.bindTexture(
         _depthShader.cachedUniformSlot('injection'),
-        state._depthAccumulator!,
+        depthAccumulator,
         sampler: _nearestClamp,
       );
       renderPass.bindTexture(
@@ -808,12 +817,14 @@ class IrradianceFilterPass extends RenderGraphPass {
     // Depth moments are copied, never blurred. Blurring them across
     // directions inflates the variance the Chebyshev test reads, which turns
     // a wall into a soft suggestion.
-    region(
-      originY: layout.depthOriginY,
-      tile: IrradianceFieldLayout.depthTile,
-      interior: kDepthMomentInterior,
-      blur: 0.0,
-    );
+    if (layout.includeDepthMoments) {
+      region(
+        originY: layout.depthOriginY,
+        tile: IrradianceFieldLayout.depthTile,
+        interior: kDepthMomentInterior,
+        blur: 0.0,
+      );
+    }
 
     rendererSubmissions.submit(commandBuffer);
   }
