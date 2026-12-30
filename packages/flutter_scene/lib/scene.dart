@@ -345,7 +345,7 @@ export 'src/texture/data_texture.dart' show Texture2DArray, DataTextureFormat;
 export 'src/memory_pressure.dart'
     show releaseTransientRenderTargets, releaseRenderTargetsOnMemoryPressure;
 export 'src/memory_report.dart'
-    show MemoryCategory, MemoryReport, takeMemoryReport;
+    show MemoryCategory, MemoryReport, renderTargetShapes, takeMemoryReport;
 export 'src/texture/texture_registry.dart'
     show clearTextureCache, loadTexture, releaseTexture;
 export 'src/texture/mipmap.dart' show TextureContent;
