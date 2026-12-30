@@ -27,6 +27,24 @@ import 'package:scene3d/src/render/uniform_slots.dart';
 /// from here.
 const String kShadowMapBlackboardKey = 'directional_shadow_map';
 
+/// Whether an atlas of one cached cascade renders with the cache's own depth
+/// texture. Set through [Scene.shareShadowCacheDepth].
+bool shareShadowCacheDepth = false;
+
+/// The [TransientTextureDescriptor.attachmentKey] of atlas colors that render
+/// with [tileDepth], unlike any other depth's for the life of the program.
+///
+/// Backends cache a framebuffer per color texture (flutter/flutter#192538), so
+/// a color must never be reused with a second depth.
+String _sharedDepthKeyOf(gpu.Texture tileDepth) =>
+    _sharedDepthKeys[tileDepth] ??=
+        'directional_shadow_map_shared_depth_${_nextSharedDepthKey++}';
+final Expando<String> _sharedDepthKeys = Expando('sharedShadowDepthKey');
+int _nextSharedDepthKey = 0;
+
+// The shared depth key a pool's atlas colors were last acquired under.
+final Expando<String> _poolSharedDepthKey = Expando('poolSharedShadowDepthKey');
+
 /// Blackboard key for the [ShadowAtlasLayout] of the atlas under
 /// [kShadowMapBlackboardKey].
 const String kShadowAtlasLayoutBlackboardKey = 'shadow_atlas_layout';
@@ -323,10 +341,34 @@ class ShadowPass extends RenderGraphPass {
         _hasColoredShadowCasters &&
         _directionalFilter != DirectionalShadowFilter.vsm &&
         layout.cascadeTransmissionTiles.length >= _cascades.length;
-    final color = context.texturePool.acquire(
+    // The cache's tile depth fits a one-tile atlas and holds nothing between
+    // passes, so the atlas can clear and use it too. The atlas colors then
+    // belong to that depth, and go when the cache replaces it.
+    final sharedDepth =
+        shareShadowCacheDepth &&
+            cached != null &&
+            cached.width == layout.width &&
+            cached.height == layout.height
+        ? plan!.cache.tileDepth
+        : null;
+    if (sharedDepth != null) {
+      final key = _sharedDepthKeyOf(sharedDepth);
+      final last = _poolSharedDepthKey[context.texturePool];
+      if (last != null && last != key) {
+        context.texturePool.dropScopedKeyed(last);
+      }
+      _poolSharedDepthKey[context.texturePool] = key;
+    }
+    final acquireColor = sharedDepth != null
+        ? context.texturePool.acquireScoped
+        : context.texturePool.acquire;
+    final color = acquireColor(
       TransientTextureDescriptor.color(
         width: layout.width,
         height: layout.height,
+        attachmentKey: sharedDepth != null
+            ? _sharedDepthKeyOf(sharedDepth)
+            : null,
         format: useColoredAtlas
             ? gpu.PixelFormat.r32g32b32a32Float
             : gpu.PixelFormat.r32Float,
@@ -335,14 +377,16 @@ class ShadowPass extends RenderGraphPass {
             : 'directional_shadow_map',
       ),
     );
-    final depth = context.texturePool.acquire(
-      TransientTextureDescriptor.depth(
-        width: layout.width,
-        height: layout.height,
-        format: gpu.gpuContext.defaultDepthStencilFormat,
-        debugName: 'directional_shadow_map_depth',
-      ),
-    );
+    final depth =
+        sharedDepth ??
+        context.texturePool.acquire(
+          TransientTextureDescriptor.depth(
+            width: layout.width,
+            height: layout.height,
+            format: gpu.gpuContext.defaultDepthStencilFormat,
+            debugName: 'directional_shadow_map_depth',
+          ),
+        );
     final target = gpu.RenderTarget.singleColor(
       gpu.ColorAttachment(
         texture: color,

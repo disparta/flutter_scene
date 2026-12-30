@@ -145,6 +145,7 @@ import 'render/shadow_catcher_bake_pass.dart';
 import 'render/shadow_cache.dart';
 import 'render/shadow_atlas_layout.dart';
 import 'render/shadow_pass.dart';
+import 'render/shadow_pass.dart' as shadow_pass;
 import 'render/shadow_receiver_culling.dart';
 import 'render/ssao_pass.dart';
 import 'render/resolve_info.dart';
@@ -1112,6 +1113,20 @@ base class Scene implements SceneGraph {
   static set transientRestFrames(int frames) {
     frame_transients.transientRestFrames = frames < 0 ? 0 : frames;
   }
+
+  /// Whether a sun shadow of one cached cascade composites its moving casters
+  /// using the cache's own depth texture instead of a second one of the same
+  /// size. Shared by every scene; off by default.
+  ///
+  /// Saves one depth texture per frame in flight (9 MB each at a 1536 shadow
+  /// map) on OpenGL ES and the web, where a depth attachment takes memory.
+  /// Metal and tiled Vulkan GPUs keep it in tile memory, so there it saves
+  /// nothing. With no moving casters the cached tile is sampled directly and
+  /// neither texture exists.
+  /// {@category Rendering}
+  static bool get shareShadowCacheDepth => shadow_pass.shareShadowCacheDepth;
+  static set shareShadowCacheDepth(bool value) =>
+      shadow_pass.shareShadowCacheDepth = value;
 
   // The frame's shared spot and point shadow tiles while render() runs.
   SharedShadowAtlas? _sharedShadowAtlas;

@@ -1,6 +1,7 @@
 // DirectionalLight.shadowStrength fades the sun's shadow, and at 0 pauses its
 // cascades without dropping the static cache or the shadowed shader variants.
 
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter_scene/scene.dart';
@@ -290,6 +291,82 @@ void main() {
     },
     skip: noGpu,
   );
+
+  test('a one-tile atlas can borrow the cached tile depth', () async {
+    await Scene.initializeStaticResources();
+    addTearDown(() => Scene.shareShadowCacheDepth = false);
+
+    Future<(Uint8List, List<String>)> frames({
+      required bool share,
+      List<int> resolutions = const [128],
+    }) async {
+      Scene.shareShadowCacheDepth = share;
+      final sun = DirectionalLight(castsShadow: true, shadowCascadeCount: 1);
+      final scene = _boxScene(sun, staticCaster: true)
+        ..environment = EnvironmentMap.empty()
+        ..add(
+          Node(
+            localTransform: Matrix4.translation(Vector3(1, 1, 0)),
+            mesh: Mesh(
+              CuboidGeometry(Vector3.all(0.8)),
+              PhysicallyBasedMaterial(),
+            ),
+          ),
+        )
+        ..add(
+          Node(
+            localTransform: Matrix4.translation(Vector3(0, -1, 0)),
+            mesh: Mesh(
+              CuboidGeometry(Vector3(8, 0.2, 8)),
+              PhysicallyBasedMaterial(),
+            ),
+          ),
+        );
+      late Uint8List pixels;
+      for (final resolution in resolutions) {
+        sun.shadowMapResolution = resolution;
+        for (var i = 0; i < 3; i++) {
+          final recorder = ui.PictureRecorder();
+          scene.render(
+            PerspectiveCamera(position: Vector3(0, 2, 5)),
+            ui.Canvas(recorder),
+            viewport: const ui.Rect.fromLTWH(0, 0, 64, 64),
+            pixelRatio: 1.0,
+          );
+          final image = await recorder.endRecording().toImage(64, 64);
+          pixels = (await image.toByteData())!.buffer.asUint8List();
+          image.dispose();
+        }
+      }
+      final shapes = [
+        for (final target in renderTargetShapes())
+          if (target.shape.startsWith('directional_shadow_map')) target.shape,
+      ];
+      scene.dispose();
+      return (pixels, shapes);
+    }
+
+    final (own, ownShapes) = await frames(share: false);
+    final (shared, sharedShapes) = await frames(share: true);
+    expect(ownShapes, hasLength(2));
+    expect(
+      ownShapes.where((shape) => shape.contains('map_depth ')),
+      hasLength(1),
+    );
+    expect(sharedShapes, hasLength(1));
+    expect(sharedShapes.single, contains('_shared_depth_'));
+    expect(shared, own);
+
+    // A new resolution replaces the tile depth, and the colors that rendered
+    // with the old one go with it.
+    final (again, againShapes) = await frames(
+      share: true,
+      resolutions: const [128, 64, 128],
+    );
+    expect(againShapes, hasLength(1));
+    expect(againShapes.single, contains('128x128'));
+    expect(again, own);
+  }, skip: noGpu);
 
   test(
     'the static shadow cache survives a fade through 0 but not castsShadow',

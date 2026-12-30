@@ -137,6 +137,10 @@ class ObservedTexturePool extends TransientTexturePool {
   void releaseScoped(gpu.Texture texture) {}
 
   @override
+  void dropScopedKeyed(String attachmentKey) =>
+      _inner.dropScopedKeyed(attachmentKey);
+
+  @override
   void clear() => _inner.clear();
 
   @override
@@ -492,6 +496,20 @@ class TransientTexturePool {
     if (slot != null) {
       slot.inUse = false;
     }
+  }
+
+  /// Frees every scoped texture acquired under [attachmentKey], for a key that
+  /// will not come back because what it named is gone.
+  @internal
+  void dropScopedKeyed(String attachmentKey) {
+    _aliasedPools.removeWhere((descriptor, slots) {
+      if (descriptor.attachmentKey != attachmentKey) return false;
+      for (final texture in slots.expand((slot) => slot.ring).nonNulls) {
+        _activeScopedSlots.remove(texture);
+        gpu.gpuHost.releaseTexture(texture);
+      }
+      return true;
+    });
   }
 
   /// Releases scoped-alias slots that have not been acquired for at least
