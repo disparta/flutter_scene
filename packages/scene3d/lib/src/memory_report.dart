@@ -98,4 +98,11 @@ MemoryReport takeMemoryReport() {
   ]);
 }
 
+/// The render graph's resident attachments by shape (name, size, format),
+/// largest first: what the 'render targets' category of [takeMemoryReport] is
+/// made of.
+/// {@category Assets and loading}
+List<({String shape, int count, int bytes})> renderTargetShapes() =>
+    Surface.liveTransientShapes;
+
 String _mib(int bytes) => (bytes / (1024 * 1024)).toStringAsFixed(2);

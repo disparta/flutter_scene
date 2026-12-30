@@ -567,6 +567,36 @@ class TransientTexturePool {
     return bytes;
   }
 
+  /// What the pool holds, one entry per attachment shape: its name, size,
+  /// format and sample count, how many textures of it are resident and their
+  /// bytes. For finding what a frame's render targets cost.
+  @internal
+  List<({String shape, int count, int bytes})> get residentShapes {
+    final out = <({String shape, int count, int bytes})>[];
+    void add(TransientTextureDescriptor d, Iterable<gpu.Texture?> textures) {
+      var count = 0, bytes = 0;
+      for (final texture in textures.nonNulls) {
+        count++;
+        bytes += gpuTextureBytes(texture);
+      }
+      if (count == 0) return;
+      out.add((
+        shape:
+            '${d.debugName ?? d.attachmentKey ?? 'scoped'} '
+            '${d.width}x${d.height} ${d.format.name}'
+            '${d.sampleCount > 1 ? ' x${d.sampleCount}' : ''}',
+        count: count,
+        bytes: bytes,
+      ));
+    }
+
+    _rings.forEach(add);
+    _aliasedPools.forEach(
+      (d, slots) => add(d, slots.expand((slot) => slot.ring)),
+    );
+    return out;
+  }
+
   /// The number of textures the pool holds across every descriptor's ring.
   @internal
   int get heldTextureCount {

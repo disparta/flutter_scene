@@ -110,6 +110,20 @@ class Surface {
     return bytes;
   }
 
+  /// Every live surface's transient attachments by shape, largest first.
+  @internal
+  static List<({String shape, int count, int bytes})> get liveTransientShapes {
+    final out = <({String shape, int count, int bytes})>[];
+    _forEachLive((surface) {
+      for (final view in surface._views) {
+        for (final sized in view._sizes) {
+          out.addAll(sized.pool.residentShapes);
+        }
+      }
+    });
+    return out..sort((a, b) => b.bytes.compareTo(a.bytes));
+  }
+
   /// Residency of the presentation ring, separate from transient attachments.
   @internal
   static ({int bytes, int count}) get livePresentationTextures {
