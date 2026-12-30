@@ -5,6 +5,9 @@ import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 
 import 'package:scene3d/src/render/render_graph.dart';
 import 'package:scene3d/src/texture/texture_registry.dart' show gpuTextureBytes;
+// Whether GPU commands execute while passes are encoded (the WebGL2 backend).
+import 'package:scene3d/src/render/transients_execution_native.dart'
+    if (dart.library.js_interop) 'package:scene3d/src/render/transients_execution_web.dart';
 
 /// Manages the swapchain color textures a [Scene] composites onto the
 /// Flutter canvas, plus the pools of transient render-graph attachments.
@@ -218,7 +221,11 @@ class _SizedTargets {
   // LDR scene passes) from ones rendered without (resolve passes), because the
   // GLES backend caches one FBO per color texture with its initial depth setup.
   final Object? attachmentKey;
-  final TransientTexturePool pool = TransientTexturePool();
+  // WebGL2 runs each command as it is encoded and orders a rewritten target
+  // after the frame that read it, so a second set of targets buys nothing.
+  final TransientTexturePool pool = TransientTexturePool(
+    framesInFlight: kImmediateGpuExecution ? 1 : 2,
+  );
   final List<gpu.Texture> swapchainColors = [];
   int cursor = 0;
 
