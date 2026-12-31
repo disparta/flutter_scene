@@ -102,6 +102,12 @@ void main() {
       );
     });
 
+    test('cloud shadows compile out by name', () {
+      expect(parseCompiledOutLightingFeatures({'cloud_shadows': false}), {
+        LightingFeature.cloudShadows,
+      });
+    });
+
     test('describes a set the same way whatever its order', () {
       expect(describeCompiledOutLightingFeatures({}), '');
       expect(
@@ -276,9 +282,9 @@ void main() {
     }
   });
 
-  test('the lit shaders compile, smaller, without light profiles', () async {
+  test('the lit shaders compile, smaller, without a feature', () async {
     final impellerc = await findImpellerC();
-    final temp = Directory.systemTemp.createTempSync('light_profiles_off');
+    final temp = Directory.systemTemp.createTempSync('lighting_off');
     addTearDown(() => temp.deleteSync(recursive: true));
     // The size of the OpenGL ES source of the entry that samples shadows.
     Future<int> compiledSize(String fmat, Set<LightingFeature> off) async {
@@ -307,14 +313,22 @@ void main() {
       return output.lengthSync();
     }
 
-    for (final fmat in [
-      _litFmat,
-      File('assets/materials/shadow_catcher.fmat').readAsStringSync(),
+    final catcher = File(
+      'assets/materials/shadow_catcher.fmat',
+    ).readAsStringSync();
+    // A shadow catcher never evaluates the sun's cloud shadows.
+    for (final (fmat, features) in [
+      (_litFmat, [LightingFeature.lightProfiles, LightingFeature.cloudShadows]),
+      (catcher, [LightingFeature.lightProfiles]),
     ]) {
-      expect(
-        await compiledSize(fmat, {LightingFeature.lightProfiles}),
-        lessThan(await compiledSize(fmat, const {})),
-      );
+      final full = await compiledSize(fmat, const {});
+      for (final feature in features) {
+        expect(
+          await compiledSize(fmat, {feature}),
+          lessThan(full),
+          reason: feature.key,
+        );
+      }
     }
   });
 

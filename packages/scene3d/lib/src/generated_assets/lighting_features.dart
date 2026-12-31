@@ -62,7 +62,11 @@ enum LightingFeature {
 
   /// `PointLight.profile` and `SpotLight.profile`. A light with one draws as
   /// a plain point or spot light without it.
-  lightProfiles('light_profiles', 'FLUTTER_SCENE_NO_LIGHT_PROFILES');
+  lightProfiles('light_profiles', 'FLUTTER_SCENE_NO_LIGHT_PROFILES'),
+
+  /// `DirectionalLight.cloudShadowStrength` and its noise. The sun lights the
+  /// scene as if from a clear sky without it.
+  cloudShadows('cloud_shadows', 'FLUTTER_SCENE_NO_CLOUD_SHADOWS');
 
   const LightingFeature(this.key, this.define);
 

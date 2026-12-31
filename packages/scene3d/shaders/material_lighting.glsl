@@ -792,7 +792,8 @@ highp vec4 EvaluateLighting(MaterialInputs material) {
 #endif
   }
 #endif
-#ifndef FLUTTER_SCENE_NO_DIRECTIONAL_LIGHT
+#if !defined(FLUTTER_SCENE_NO_CLOUD_SHADOWS) && \
+    !defined(FLUTTER_SCENE_NO_DIRECTIONAL_LIGHT)
   if (frag_info.has_directional_light > 0.5 &&
       frag_info.cloud_shadow_params.x > 0.0) {
     shadow *= EvaluateDirectionalCloudShadow(v_position);

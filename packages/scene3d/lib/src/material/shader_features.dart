@@ -255,8 +255,8 @@ enum ShaderFeature3D implements ShaderFeature {
   /// The feature a build can compile out with the same effect, or null for
   /// one a build compiles out of every variant and no key names.
   // TODO(shader-variants-filter-features): key the bilinear shadow filter, the
-  // advanced occlusion layouts and light profiles too, so a variant can leave
-  // them out.
+  // advanced occlusion layouts, light profiles and cloud shadows too, so a
+  // variant can leave them out.
   static ShaderFeature3D? of(LightingFeature feature) => switch (feature) {
     LightingFeature.irradianceField => irradianceField,
     LightingFeature.rectAreaLights => rectAreaLights,
@@ -270,7 +270,8 @@ enum ShaderFeature3D implements ShaderFeature {
     LightingFeature.shadowTransmission => shadowTransmission,
     LightingFeature.bilinearShadows ||
     LightingFeature.advancedAmbientOcclusion ||
-    LightingFeature.lightProfiles => null,
+    LightingFeature.lightProfiles ||
+    LightingFeature.cloudShadows => null,
   };
 
   /// The physical extension the `PhysicallyBasedFeature` named [name] turns

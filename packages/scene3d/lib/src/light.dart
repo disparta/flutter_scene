@@ -475,7 +475,11 @@ class DirectionalLight {
   // sampler slot is budgeted under the 15-sampler cap.
 
   /// Strength of world-projected directional cloud shadows (`0.0` off, `1.0`
-  /// full cloud darkening). Zero by default (zero shader cost when off).
+  /// full cloud darkening). Zero by default.
+  ///
+  /// The lit shaders carry the noise either way, which takes registers on
+  /// mobile GPUs. An app that never uses it can compile it out with
+  /// `cloud_shadows: false` under the `lighting_features` hook user-define.
   double cloudShadowStrength;
 
   /// World-space frequency scale of the projected cloud shadow pattern.
@@ -1826,6 +1830,8 @@ class Lighting {
     if (environmentMap.parallaxBoxCenter != null &&
         environmentMap.parallaxBoxHalfExtents != null)
       LightingFeature.parallaxReflection,
+    if ((directionalLight?.cloudShadowStrength ?? 0.0) > 0.0)
+      LightingFeature.cloudShadows,
   };
 
   /// A secondary environment cross-faded with [environmentMap] by
