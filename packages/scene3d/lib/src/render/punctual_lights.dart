@@ -292,7 +292,11 @@ class _TextureRing {
 
   /// Drops every texture, so the next [acquire] allocates again.
   void clear() {
-    _ring.nonNulls.forEach(gpu.gpuHost.releaseTexture);
+    // Asks for the host only when there is a texture to hand back, so a scene
+    // that never drew can be disposed before a backend is ready.
+    for (final texture in _ring.nonNulls) {
+      gpu.gpuHost.releaseTexture(texture);
+    }
     _ring.fillRange(0, _ring.length, null);
     _contents.fillRange(0, _contents.length, null);
   }
