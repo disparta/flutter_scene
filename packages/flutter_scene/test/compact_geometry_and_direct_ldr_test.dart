@@ -110,6 +110,12 @@ void main() {
       scene.postProcess.bloom.enabled = true;
       expect((await _render(scene)).passes, contains('ResolvePass'));
       scene.postProcess.bloom.enabled = false;
+      // Nor does the sky's direct shader have every grading control.
+      scene.postProcess.colorGrading
+        ..enabled = true
+        ..vibrance = 0.5;
+      expect((await _render(scene)).passes, contains('ResolvePass'));
+      scene.postProcess.colorGrading.enabled = false;
       expect((await _render(scene)).passes, isNot(contains('ResolvePass')));
       // A display step after the scene keeps the LDR target, off the resolve.
       scene.antiAliasingMode = AntiAliasingMode.fxaa;

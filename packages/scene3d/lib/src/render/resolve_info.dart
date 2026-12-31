@@ -81,6 +81,26 @@ Vector3 computeWhiteBalanceGains(double temperature, double tint) {
   return Vector3(r, g, b);
 }
 
+/// Whether [grading] uses only what the lean shaders apply
+/// (`resolve_fast.glsl`): white balance, brightness, contrast in the linear
+/// working space, and saturation.
+bool gradingFitsFastResolve(ColorGradingSettings grading) {
+  // A look applies whether or not the controls are enabled.
+  if (grading.lut != null) return false;
+  if (!grading.enabled) return true;
+  bool all(Vector3 v, double value) =>
+      v.x == value && v.y == value && v.z == value;
+  return grading.workingSpace == ColorGradingSpace.linear &&
+      grading.vibrance == 0 &&
+      grading.splitToningStrength <= 0 &&
+      all(grading.lift, 0) &&
+      all(grading.gamma, 1) &&
+      all(grading.gain, 1) &&
+      all(grading.shadows, 1) &&
+      all(grading.midtones, 1) &&
+      all(grading.highlights, 1);
+}
+
 /// Packs the resolve pass's `ResolveInfo` uniform block.
 ///
 /// The layout matches the std140 block in `flutter_scene_resolve.frag`.

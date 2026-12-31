@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:scene_core/src/base/foundation.dart' show visibleForTesting;
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 import 'package:scene3d/src/render/render_pass_compat.dart';
 
@@ -62,8 +63,36 @@ class ResolvePass extends RenderGraphPass {
 
   static final gpu.Shader _vertexShader =
       baseShaderLibrary['FullscreenVertex']!;
-  static final gpu.Shader _fragmentShader =
+  static final gpu.Shader _fullFragmentShader =
       baseShaderLibrary['ResolveFragment']!;
+  static final gpu.Shader? _fastFragmentShader =
+      baseShaderLibrary['ResolveFastFragment'];
+
+  /// Whether a frame needs nothing `flutter_scene_resolve_fast.frag` leaves
+  /// out: AgX tone mapping, grading that [gradingFitsFastResolve], and none
+  /// of the optional effects. [autoExposure] is whether an adapted exposure
+  /// factor was published this frame.
+  ///
+  /// The fast shader weights a pixel's colour by its alpha and nothing more,
+  /// so light added at zero alpha over a transparent background (an additive
+  /// draw with nothing behind it) is not carried as the full shader does.
+  @visibleForTesting
+  static bool resolvesFast({
+    required ToneMappingMode toneMappingMode,
+    required PostProcessSettings settings,
+    bool debugViewActive = false,
+    bool bloom = false,
+    bool autoExposure = false,
+  }) =>
+      toneMappingMode == ToneMappingMode.agx &&
+      !debugViewActive &&
+      !bloom &&
+      !autoExposure &&
+      !settings.dither &&
+      !settings.chromaticAberration.enabled &&
+      !settings.vignette.enabled &&
+      !settings.filmGrain.enabled &&
+      gradingFitsFastResolve(settings.colorGrading);
 
   // Two triangles of NDC positions covering the screen (6 vec2s).
   static final gpu.DeviceBuffer _quadBuffer = gpu.gpuContext
@@ -108,15 +137,30 @@ class ResolvePass extends RenderGraphPass {
     final renderPass = commandBuffer.createRenderPass(
       gpu.RenderTarget.singleColor(gpu.ColorAttachment(texture: _outputColor)),
     );
-    final pipeline = resolvePipeline(_vertexShader, _fragmentShader);
-    renderPass.bindPipeline(pipeline);
-    bindVertexBufferCompat(renderPass, _quadView, 6);
 
     // Bloom is present only when BloomPass ran this frame; otherwise a
     // placeholder fills the slot and the resolve skips it (flag off).
     final bloomTexture = context.blackboard.get<gpu.Texture>(
       kBloomTextureBlackboardKey,
     );
+    final bloomEnabled =
+        bloomTexture != null && _postProcess.bloom.enabled && !_debugSkipsPost;
+    final autoExposureFactor = context.blackboard.get<gpu.Texture>(
+      kAutoExposureFactorBlackboardKey,
+    );
+    final fast =
+        _fastFragmentShader != null &&
+        resolvesFast(
+          toneMappingMode: _toneMappingMode,
+          settings: _postProcess,
+          debugViewActive: _debugViewActive,
+          bloom: bloomEnabled,
+          autoExposure: autoExposureFactor != null,
+        );
+    final fragmentShader = fast ? _fastFragmentShader! : _fullFragmentShader;
+    final pipeline = resolvePipeline(_vertexShader, fragmentShader);
+    renderPass.bindPipeline(pipeline);
+    bindVertexBufferCompat(renderPass, _quadView, 6);
 
     // Wall-clock seconds (wrapped to keep float precision) drive the
     // animated film grain.
@@ -134,22 +178,26 @@ class ResolvePass extends RenderGraphPass {
       settings: _postProcess,
       debugViewActive: _debugViewActive,
       debugViewSplit: _debugViewSplit,
-      bloomEnabled:
-          bloomTexture != null &&
-          _postProcess.bloom.enabled &&
-          !_debugSkipsPost,
+      bloomEnabled: bloomEnabled,
     );
     renderPass.bindUniform(
-      _fragmentShader.cachedUniformSlot('ResolveInfo'),
+      fragmentShader.cachedUniformSlot('ResolveInfo'),
       context.transientsBuffer.emplace(ByteData.sublistView(info)),
     );
     renderPass.bindTexture(
-      _fragmentShader.cachedUniformSlot('scene_color'),
+      fragmentShader.cachedUniformSlot('scene_color'),
       hdrColor,
       sampler: _linearClamp,
     );
+    if (fast) {
+      // The fast shader declares no other sampler.
+      drawCompat(renderPass, 6);
+      context.finishCommandBuffer(commandBuffer);
+      context.blackboard.set(kDisplayColorBlackboardKey, _outputColor);
+      return;
+    }
     renderPass.bindTexture(
-      _fragmentShader.cachedUniformSlot('bloom_color'),
+      fragmentShader.cachedUniformSlot('bloom_color'),
       Material.whitePlaceholder(bloomTexture),
       sampler: samplerOrPlaceholder(bloomTexture, _linearClamp),
     );
@@ -157,10 +205,9 @@ class ResolvePass extends RenderGraphPass {
     // AutoExposurePass ran this frame; otherwise the white placeholder
     // supplies a neutral 1.0.
     final exposureFactor =
-        context.blackboard.get<gpu.Texture>(kAutoExposureFactorBlackboardKey) ??
-        Material.getWhitePlaceholderTexture();
+        autoExposureFactor ?? Material.getWhitePlaceholderTexture();
     renderPass.bindTexture(
-      _fragmentShader.cachedUniformSlot('exposure_factor'),
+      fragmentShader.cachedUniformSlot('exposure_factor'),
       exposureFactor,
       sampler: _nearestClamp,
     );
@@ -168,7 +215,7 @@ class ResolvePass extends RenderGraphPass {
     // set (lut_params.x stays 0 and the sample is skipped).
     final gradingLut = _postProcess.colorGrading.lut?.texture;
     renderPass.bindTexture(
-      _fragmentShader.cachedUniformSlot('grading_lut'),
+      fragmentShader.cachedUniformSlot('grading_lut'),
       Material.whitePlaceholder(gradingLut),
       sampler: samplerOrPlaceholder(gradingLut, _linearClamp),
     );

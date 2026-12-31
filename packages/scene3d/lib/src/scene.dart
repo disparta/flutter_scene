@@ -1617,6 +1617,7 @@ base class Scene implements SceneGraph {
     required bool bloomEnabled,
     required bool wantSceneColorHistory,
     required bool hasHdrCustomPasses,
+    bool skyNeedsResolve = false,
   }) =>
       requested &&
       !captureLinearColor &&
@@ -1632,7 +1633,8 @@ base class Scene implements SceneGraph {
       !autoExposureEnabled &&
       !bloomEnabled &&
       !wantSceneColorHistory &&
-      !hasHdrCustomPasses;
+      !hasHdrCustomPasses &&
+      !skyNeedsResolve;
 
   /// Built-in post-processing settings, such as color grading. Every
   /// effect is off by default.
@@ -6235,6 +6237,12 @@ base class Scene implements SceneGraph {
       bloomEnabled: postProcess.bloom.enabled,
       wantSceneColorHistory: wantSceneColorHistory,
       hasHdrCustomPasses: _hasHdrCustomPasses,
+      // Materials and shader skies write display color themselves; the
+      // gradient sky's direct shader has the lean resolve's maths only.
+      skyNeedsResolve:
+          skybox?.source is GradientSkySource &&
+          (toneMapping != ToneMappingMode.agx ||
+              !gradingFitsFastResolve(postProcess.colorGrading)),
     );
     final useDirectSwapchain =
         directLdr && !hasPostResolveSteps && directOutputAllowed;

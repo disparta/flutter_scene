@@ -175,6 +175,7 @@ const _frameworkShaderFiles = <String>[
   'octahedral.glsl',
   'parallax.glsl',
   'pbr.glsl',
+  'resolve_fast.glsl',
   'scene_inputs.glsl',
   'smaa.glsl',
   'ssao_depth_pack.glsl',
