@@ -16,6 +16,19 @@ highp vec2 AtlasUv(highp vec2 tile_uv, highp vec2 origin, highp vec2 extent) {
   return origin + vec2(tile_uv.x, 1.0 - tile_uv.y) * extent;
 }
 
+// The receiver's depth at a tap `offset` tile UV away from it, along the
+// receiver plane's depth `slope`. Clamped to 1.0 so extrapolating near a
+// cascade's far clip plane cannot exceed cleared 1.0 texels and falsely
+// self-shadow.
+highp float TapReceiverDepth(highp float receiver_depth, highp vec2 offset,
+                             highp vec2 slope) {
+#ifdef FLUTTER_SCENE_SOFTNESS_SHADOW_OFFSET
+  return receiver_depth;
+#else
+  return min(receiver_depth + clamp(dot(offset, slope), -0.02, 0.02), 1.0);
+#endif
+}
+
 // One rotated PCF tap into a cascade's atlas tile. `p` is in filter radii, and
 // `ca` and `sa` are the rotation's cosine and sine.
 float ShadowTap(vec2 p, float ca, float sa, highp float radius, highp vec2 uv,
@@ -29,12 +42,8 @@ float ShadowTap(vec2 p, float ca, float sa, highp float radius, highp vec2 uv,
                    vec2(1.0 - SHADOW_TEXEL_SIZE));
   highp float caster_depth =
       textureLod(shadow_map, AtlasUv(cuv, origin, extent), 0.0).r;
-  // Clamp tap_receiver to 1.0 so slope extrapolation near a cascade's far clip
-  // plane cannot exceed cleared 1.0 texels and falsely self-shadow.
-  highp float tap_receiver = min(
-      receiver_depth +
-          clamp(dot(cuv - uv, receiver_plane_slope), -0.02, 0.02),
-      1.0);
+  highp float tap_receiver =
+      TapReceiverDepth(receiver_depth, cuv - uv, receiver_plane_slope);
   return tap_receiver <= caster_depth ? 1.0 : 0.0;
 }
 
@@ -48,10 +57,8 @@ float ShadowTapBilinear(vec2 p, highp float radius, highp vec2 uv,
   highp vec2 offset = p * radius;
   highp vec2 cuv = clamp(uv + offset, vec2(SHADOW_TEXEL_SIZE),
                    vec2(1.0 - SHADOW_TEXEL_SIZE));
-  highp float tap_receiver = min(
-      receiver_depth +
-          clamp(dot(cuv - uv, receiver_plane_slope), -0.02, 0.02),
-      1.0);
+  highp float tap_receiver =
+      TapReceiverDepth(receiver_depth, cuv - uv, receiver_plane_slope);
   // Texel coordinates within the tile, top-down like the atlas.
   highp vec2 tile_tex =
       vec2(cuv.x, 1.0 - cuv.y) / SHADOW_TEXEL_SIZE - vec2(0.5);
@@ -79,11 +86,24 @@ float ShadowTapBilinear(vec2 p, highp float radius, highp vec2 uv,
 // penumbra radii never lift receivers off contact surfaces; wide PCF/PCSS
 // kernels clear tilted surfaces via per-tap receiver-plane depth slopes.
 // `to_light` is the unit direction toward the light.
+//
+// FLUTTER_SCENE_SOFTNESS_SHADOW_OFFSET (`buildMaterials`' softnessShadowOffset)
+// lifts the receiver until the whole kernel of radius `softness` clears a
+// tilted surface instead, so the taps need no slope. That is much cheaper on
+// tile-based GPUs, and lifts tilted surfaces off their contact shadows by up
+// to eight times the softness (see `shadowReceiverMargin`).
 highp vec3 OffsetShadowReceiver(highp vec3 world_pos, vec3 n, vec3 to_light,
-                                highp float normal_bias) {
+                                highp float normal_bias, highp float softness) {
+#ifdef FLUTTER_SCENE_SOFTNESS_SHADOW_OFFSET
+  float ndotl = max(dot(n, to_light), 0.15);
+  float cos2 = ndotl * ndotl;
+  float slope = min(sqrt(max(1.0 - cos2, 0.0)) / cos2, 8.0);
+  return world_pos + n * (normal_bias + softness * slope);
+#else
   float ndotl = clamp(dot(n, to_light), 0.0, 1.0);
   float sin_theta = sqrt(max(1.0 - ndotl * ndotl, 0.0));
   return world_pos + n * (normal_bias * (0.5 + 0.5 * sin_theta));
+#endif
 }
 
 // Analytical receiver-plane depth gradient (dz/du, dz/dv) in cascade UV space

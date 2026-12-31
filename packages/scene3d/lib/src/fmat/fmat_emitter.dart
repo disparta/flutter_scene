@@ -158,6 +158,12 @@ const String kShadowFilterDefine = 'FLUTTER_SCENE_SHADOW_FILTER';
 /// sun-shadow lookup for at most that many cascades.
 const String kShadowCascadesDefine = 'FLUTTER_SCENE_SHADOW_CASCADES';
 
+/// The define that lifts sun-shadow receivers by the light's softness in
+/// place of giving each tap the receiver plane's depth. See
+/// `directional_shadow.glsl`.
+const String kSoftnessShadowOffsetDefine =
+    'FLUTTER_SCENE_SOFTNESS_SHADOW_OFFSET';
+
 /// Worst-case engine fragment sampler count declared by the emitted fragment
 /// shader for [domain], [shadingModel], [blending], [engineInputs],
 /// [environmentLighting], and [useEnvironment].

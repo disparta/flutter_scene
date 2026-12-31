@@ -356,7 +356,7 @@ float SampleShadow(highp vec3 world_pos, vec3 n) {
   // every PCF tap clamp to one edge texel and producing a visible band.
   highp vec3 biased_world_pos = OffsetShadowReceiver(
       world_pos, n, -normalize(frag_info.directional_light_direction.xyz),
-      frag_info.shadow_normal_bias);
+      frag_info.shadow_normal_bias, frag_info.shadow_softness);
   // Cross-fade half-width in a cascade's UV space, from the light's
   // cascadeOverlap. At 0 a cascade takes the full weight, so the first
   // containing cascade wins outright and the later ones are skipped.
@@ -438,7 +438,11 @@ float SampleShadow(highp vec3 world_pos, vec3 n) {
               uv.y > 1.0 - margin || proj.z < 0.0 || proj.z > 1.0)) {
           float take = min(CascadeBlendWeight(uv, margin, band), 1.0 - weight);
           if (take > 0.0) {
+#ifdef FLUTTER_SCENE_SOFTNESS_SHADOW_OFFSET
+            highp vec2 slope = vec2(0.0);
+#else
             highp vec2 slope = ReceiverPlaneDepthSlope(light_matrix, n);
+#endif
             shadow_sum += take * SampleCascade(i, count, proj, box, slope);
             weight += take;
           }
@@ -467,7 +471,7 @@ vec3 SampleDirectionalShadowTransmission(highp vec3 world_pos, vec3 n) {
     int count = int(frag_info.shadow_cascade_count);
     highp vec3 biased_world_pos = OffsetShadowReceiver(
         world_pos, n, -normalize(frag_info.directional_light_direction.xyz),
-        frag_info.shadow_normal_bias);
+        frag_info.shadow_normal_bias, frag_info.shadow_softness);
     highp vec4 pos = vec4(biased_world_pos, 1.0);
     highp vec2 extent = frag_info.shadow_atlas_params.yz;
     highp float columns = frag_info.shadow_atlas_params.w;

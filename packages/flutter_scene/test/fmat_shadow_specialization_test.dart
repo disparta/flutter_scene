@@ -157,6 +157,44 @@ void main() {
     },
   );
 
+  test('softnessShadowOffset lifts the receiver and drops the slope', () async {
+    Future<_Built> built(Map<String, Object?> defines, {bool? argument}) async {
+      await buildMaterials(
+        buildInput: _input(root, defines),
+        buildOutput: BuildOutputBuilder(),
+        directionalShadowFilter: 'bilinearPcf',
+        maxShadowCascades: 1,
+        softnessShadowOffset: argument,
+      );
+      final result = shipped();
+      Directory.fromUri(
+        root.uri.resolve('$generatedAssetsDirectory/'),
+      ).deleteSync(recursive: true);
+      return result;
+    }
+
+    const define = {'flutter_scene_softness_shadow_offset': true};
+    final plain = await built(const {});
+    final offset = await built(define);
+    expect(plain.defines, isNot(contains(kSoftnessShadowOffsetDefine)));
+    expect(offset.defines, contains(kSoftnessShadowOffsetDefine));
+    // The spot shadows keep the other clamp of a slope to two tile depths.
+    final slopeClamp = RegExp(r'vec2\(-2\.0\), vec2\(2\.0\)');
+    int slopes(_Built built) =>
+        slopeClamp.allMatches(built.gles['Plain']!).length;
+    expect(slopes(offset), slopes(plain) - 1);
+    final liftCap = RegExp(r'min\(.*, 8\.0\)');
+    expect(plain.gles['Plain'], isNot(contains(liftCap)));
+    expect(offset.gles['Plain'], contains(liftCap));
+    expect(
+      shadowReads(offset.gles['Plain']!),
+      shadowReads(plain.gles['Plain']!),
+    );
+    // The argument wins over the user-define.
+    final off = await built(define, argument: false);
+    expect(off.gles['Plain'], plain.gles['Plain']);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('without them every filter and cascade stays in one entry', () async {
     await buildMaterials(
       buildInput: _input(root, const {}),
@@ -196,6 +234,7 @@ void main() {
     final sampling = shadowSamplingDefines(
       filter: 'bilinearPcf',
       maxCascades: 1,
+      softnessOffset: true,
     );
     final variants = emitFragmentShaderVariants(
       compiled,

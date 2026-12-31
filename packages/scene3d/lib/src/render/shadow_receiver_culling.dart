@@ -10,6 +10,11 @@ import 'package:scene3d/src/light.dart';
 /// frame with and without it.
 bool debugDisableShadowReceiverCulling = false;
 
+/// Whether the app ships materials built with `softnessShadowOffset`, which
+/// lift a receiver by up to eight times the softness before its lookup. Set
+/// when their bundle's index loads, and widens [shadowReceiverMargin].
+bool softnessShadowOffsetInUse = false;
+
 /// Screen pixels the camera frustum is widened by before it bounds receivers,
 /// covering temporal anti-aliasing's subpixel projection jitter.
 const double _jitterPaddingPixels = 4.0;
@@ -38,8 +43,11 @@ double shadowReceiverMargin(
 ) {
   final texel = boxSize / light.shadowMapResolution;
   final softness = maxSoftness.abs();
-  // OffsetShadowReceiver scales normal offset by up to 1.0.
-  final normalOffset = light.shadowNormalBias.abs();
+  // OffsetShadowReceiver scales the normal bias by up to 1.0, and caps the
+  // softness offset's slope at 8.
+  final normalOffset =
+      light.shadowNormalBias.abs() +
+      (softnessShadowOffsetInUse ? softness * 8.0 : 0.0);
   // The kernel radius floors at a texel; bilinear taps and texel rounding
   // add up to two more.
   final kernel = math.max(softness, texel) + 2.0 * texel;

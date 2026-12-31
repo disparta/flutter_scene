@@ -71,6 +71,7 @@ final class HookOptions {
     this.shadowVariants = false,
     this.directionalShadowFilter,
     this.maxShadowCascades,
+    this.softnessShadowOffset = false,
   });
 
   /// Reads the options declared for the package [input] is building.
@@ -101,6 +102,8 @@ final class HookOptions {
       'flutter_scene_directional_shadow_filter',
     ),
     maxShadowCascades: _typed<int>(input, 'flutter_scene_max_shadow_cascades'),
+    softnessShadowOffset:
+        input.userDefines['flutter_scene_softness_shadow_offset'] == true,
   );
 
   // A user-define of another type fails the build rather than being ignored.
@@ -148,6 +151,10 @@ final class HookOptions {
   /// The most shadow cascades an app hook's `buildMaterials` compiles in,
   /// from `flutter_scene_max_shadow_cascades`, or null for all.
   final int? maxShadowCascades;
+
+  /// Whether an app hook's `buildMaterials` lifts sun-shadow receivers by the
+  /// light's softness, from `flutter_scene_softness_shadow_offset`.
+  final bool softnessShadowOffset;
 }
 
 /// Whether the cache is disabled via [kDisableBuildCacheEnv].

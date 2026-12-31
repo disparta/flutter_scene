@@ -3,16 +3,33 @@
 // casters that cannot.
 
 import 'package:flutter_scene/src/flutter/geometry_conversions.dart';
+import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:scene3d/src/camera.dart';
+import 'package:scene3d/src/fmat/fmat_emitter.dart'
+    show kSoftnessShadowOffsetDefine;
+import 'package:scene3d/src/fmat/material_registry.dart';
 import 'package:scene3d/src/light.dart';
 import 'package:scene3d/src/render/shadow_receiver_culling.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:scene_core/src/base/assets.dart';
 import 'package:vector_math/vector_math.dart';
 
 const _size = ui.Size(1280, 720);
+
+/// Serves one `.fmat` bundle index under every key.
+final class _IndexAssets extends AssetSource {
+  const _IndexAssets(this.index);
+
+  final Map<String, Object?> index;
+
+  @override
+  Future<ByteData> load(String key) async =>
+      ByteData.sublistView(utf8.encode(jsonEncode(index)));
+}
 
 bool _pointInside(List<Plane> planes, Vector3 p, {double tolerance = 1e-6}) {
   for (final plane in planes) {
@@ -239,6 +256,30 @@ void main() {
       shadowReceiverMargin(light, box, 0.1) - base,
       closeTo(tan(0.01) * 7 * box + texel, 1e-9),
     );
+  });
+
+  test('margin covers the softness offset once a bundle uses it', () async {
+    addTearDown(() => softnessShadowOffsetInUse = false);
+    final light = DirectionalLight(castsShadow: true);
+    double margin() => shadowReceiverMargin(light, 20.0, 0.1);
+    final base = margin();
+
+    Future<void> load(List<String> defines) => FmatMaterialRegistry.load(
+      bundle: _IndexAssets({
+        'schema': 2,
+        'package': 'app',
+        'bundleName': 'materials',
+        'shaderBundleFileName': 'materials.shaderbundle',
+        'sidecarFileName': 'materials.fmat.json',
+        'defines': defines,
+        'materials': <String, Object?>{},
+      }),
+      assetKeys: ['packages/app/flutter_scene/fmat/materials.index.json'],
+    );
+    await load(const ['FLUTTER_SCENE_SHADOW_CASCADES 1']);
+    expect(margin(), base);
+    await load(const [kSoftnessShadowOffsetDefine]);
+    expect(margin() - base, closeTo(0.8, 1e-9));
   });
 
   test(

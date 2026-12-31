@@ -8,6 +8,7 @@ import 'package:scene3d/src/canvas/material_2d.dart';
 import 'package:scene3d/src/fmat/fmat_emitter.dart'
     show
         kFrameworkVaryingSchemaVersion,
+        kSoftnessShadowOffsetDefine,
         radianceCubeEntryName,
         sidecarSamplesEnvironment;
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
@@ -19,6 +20,8 @@ import 'package:scene3d/src/material/fmat_material.dart';
 import 'package:scene3d/src/material/preprocessed_sky.dart';
 import 'package:scene3d/src/material/shader_interface.dart'
     show markEngineShaderLibrary;
+import 'package:scene3d/src/render/shadow_receiver_culling.dart'
+    show softnessShadowOffsetInUse;
 
 const String _indexAssetSuffix = '.index.json';
 const String _indexAssetPrefix = '/flutter_scene/fmat/';
@@ -40,6 +43,7 @@ final class FmatMaterialBundleIndex {
     required this.shaderBundleAssetKey,
     required this.sidecarAssetKey,
     required this.materials,
+    this.defines = const [],
   });
 
   final String package;
@@ -47,6 +51,9 @@ final class FmatMaterialBundleIndex {
   final String shaderBundleAssetKey;
   final String sidecarAssetKey;
   final Map<String, FmatMaterialIndexEntry> materials;
+
+  /// The defines every lit entry of the bundle was compiled under.
+  final List<String> defines;
 
   /// Parses the index at [assetKey]. The bundle and its sidecar always sit in
   /// the same bundle directory as the index, so their keys come from the
@@ -73,6 +80,10 @@ final class FmatMaterialBundleIndex {
             (value as Map).cast<String, Object?>(),
           ),
       },
+      defines: [
+        if (json['defines'] case final List<Object?> defines)
+          ...defines.whereType<String>(),
+      ],
     );
   }
 }
@@ -145,6 +156,9 @@ final class FmatMaterialRegistry {
         continue;
       }
       indexes.add(index);
+      if (index.defines.contains(kSoftnessShadowOffsetDefine)) {
+        softnessShadowOffsetInUse = true;
+      }
     }
     return FmatMaterialRegistry._(assetBundle, indexes);
   }

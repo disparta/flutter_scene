@@ -28,6 +28,7 @@ import 'fmat_emitter.dart'
         emitCanvasGlsl,
         kShadowCascadesDefine,
         kShadowFilterDefine,
+        kSoftnessShadowOffsetDefine,
         materialDepthSurfaceKinds;
 import 'package:scene_core/src/gpu/web/shader_bundle_generated.dart' as fb;
 import 'depth_surface_fallback.dart';
@@ -266,6 +267,16 @@ const List<String> frameworkShaderFilesForTesting = _frameworkShaderFiles;
 /// variants built for the app follow it. The engine's own materials keep
 /// every filter `lighting_features` leaves in.
 ///
+/// With [softnessShadowOffset] the materials clear their own sun shadow by
+/// lifting the shaded point along its normal, further the softer the light and
+/// the steeper the surface, in place of working out the surface's depth at
+/// every tap. That costs a phone GPU less, and moves the shadow away from
+/// where a steep surface meets its caster by up to eight times
+/// `DirectionalLight.shadowSoftness`, so it suits small softness values. False
+/// by default; the app's
+/// `flutter_scene_softness_shadow_offset` hook user-define sets the default.
+/// Listed under `defines` too.
+///
 /// [includeDirectories] go on the include path after flutter_scene's
 /// `shaders/`, so materials can share the app's own GLSL through
 /// `#include <file.glsl>`. Editing a `.glsl` file in them recompiles the
@@ -281,6 +292,7 @@ Future<void> buildMaterials({
   bool? shadowVariants,
   String? directionalShadowFilter,
   int? maxShadowCascades,
+  bool? softnessShadowOffset,
   List<Uri> includeDirectories = const [],
 }) => _buildMaterials(
   buildInput: buildInput,
@@ -302,6 +314,8 @@ Future<void> buildMaterials({
         HookOptions.of(buildInput).directionalShadowFilter,
     maxCascades:
         maxShadowCascades ?? HookOptions.of(buildInput).maxShadowCascades,
+    softnessOffset:
+        softnessShadowOffset ?? HookOptions.of(buildInput).softnessShadowOffset,
     compiledOut: HookOptions.of(buildInput).compiledOutLightingFeatures,
   ),
 );
@@ -333,13 +347,14 @@ int shadowFilterIndex(String name) {
 
 /// The defines that compile the sun-shadow sampling for the filter named
 /// [filter] alone and at most [maxCascades] cascades, each left open when
-/// null.
+/// null, and with [softnessOffset] for receivers lifted by the softness.
 ///
 /// Throws for a filter whose [LightingFeature] is in [compiledOut], since the
 /// renderer would then draw the shadow map for another one.
 List<String> shadowSamplingDefines({
   String? filter,
   int? maxCascades,
+  bool softnessOffset = false,
   Set<LightingFeature> compiledOut = const {},
 }) {
   final feature = switch (filter) {
@@ -360,6 +375,7 @@ List<String> shadowSamplingDefines({
   return [
     if (filter != null) '$kShadowFilterDefine ${shadowFilterIndex(filter)}',
     if (maxCascades != null) '$kShadowCascadesDefine $maxCascades',
+    if (softnessOffset) kSoftnessShadowOffsetDefine,
   ];
 }
 

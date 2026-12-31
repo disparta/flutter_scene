@@ -125,6 +125,10 @@ An app that builds its own `.fmat` materials sets the same list as `flutter_scen
 
 A `.fmat` that no point or spot light ever reaches can set `punctual_lights: false`, which leaves their loop out of its shader, as `directional_light: false` leaves out the sun.
 
+### Sun shadows in your own materials
+
+`buildMaterials` can fix how its materials read the sun's shadow map: one filter (`directionalShadowFilter`), a cascade limit (`maxShadowCascades`), and a cheaper way to keep a surface from shadowing itself (`softnessShadowOffset`), which suits lights with a small `shadowSoftness`. The hook user-defines `flutter_scene_directional_shadow_filter`, `flutter_scene_max_shadow_cascades` and `flutter_scene_softness_shadow_offset` set the same.
+
 ## Warming up
 
 A pipeline compiles the first time something draws with it, which can stall a frame. Warm-up compiles them ahead of time, offscreen.
