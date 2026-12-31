@@ -414,6 +414,7 @@ class FmatDocument {
     this.sceneColorReach,
     this.environmentLighting = true,
     this.directionalLight = true,
+    this.punctualLights = true,
     this.alphaToCoverage = false,
     this.alphaHash = false,
     this.writesDepthOverride = false,
@@ -457,6 +458,14 @@ class FmatDocument {
   /// the light's term inlines a second copy of `Light()` that some drivers
   /// take many times longer to compile.
   final bool directionalLight;
+
+  /// Whether a lit material receives the scene's other lights
+  /// (`punctual_lights:`, default true): point, spot and area lights, and
+  /// directional lights past the first. False compiles out the loop over them
+  /// with their shadows, cookies and profiles, so the material shades as if
+  /// the scene had none. Worth it for a material that never sees one, since
+  /// the loop takes registers on mobile GPUs even when it never runs.
+  final bool punctualLights;
 
   /// Whether an opaque material turns its surface alpha into MSAA coverage
   /// (`alpha_to_coverage:`, default false), for crisp, sort-free cutouts

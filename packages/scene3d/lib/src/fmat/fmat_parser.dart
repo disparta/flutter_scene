@@ -596,6 +596,7 @@ FmatDocument _build(
     'scene_color_reach',
     'environment_lighting',
     'directional_light',
+    'punctual_lights',
     'alpha_to_coverage',
     'alpha_hash',
     'writes_depth_override',
@@ -798,6 +799,22 @@ FmatDocument _build(
   if (!directionalLight && shadingModel != FmatShadingModel.lit) {
     throw FmatException(
       '`directional_light: false` is only supported with '
+      '`shading_model: lit`.',
+      fileName: fileName,
+    );
+  }
+
+  final punctualLightsValue = tree['punctual_lights'];
+  if (punctualLightsValue != null && punctualLightsValue is! bool) {
+    throw FmatException(
+      '`punctual_lights` must be a boolean.',
+      fileName: fileName,
+    );
+  }
+  final punctualLights = punctualLightsValue as bool? ?? true;
+  if (!punctualLights && shadingModel != FmatShadingModel.lit) {
+    throw FmatException(
+      '`punctual_lights: false` is only supported with '
       '`shading_model: lit`.',
       fileName: fileName,
     );
@@ -1182,6 +1199,7 @@ FmatDocument _build(
     sceneColorReach: sceneColorReach,
     environmentLighting: environmentLighting,
     directionalLight: directionalLight,
+    punctualLights: punctualLights,
     alphaToCoverage: alphaToCoverage,
     alphaHash: alphaHash,
     writesDepthOverride: writesDepthOverride,

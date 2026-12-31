@@ -195,72 +195,96 @@ void main() {
     );
   });
 
-  test('directional_light: false compiles the light out', () async {
-    final impellerc = await findImpellerC();
-    final temp = Directory.systemTemp.createTempSync('no_directional');
-    try {
-      final compiled = compileFmat(
-        _hooked.replaceFirst(
-          'shading_model: lit,',
-          'shading_model: lit,\n  directional_light: false,',
-        ),
-        fileName: 'no_directional.fmat',
-      );
-      expect(compiled.material.directionalLight, isFalse);
-      final variants = emitFragmentShaderVariants(
-        compiled,
-        generateShadowVariant: true,
-      );
-      final full = emitFragmentShaderVariants(
-        compileFmat(_hooked, fileName: 'hooked.fmat'),
-        generateShadowVariant: true,
-      );
-      for (final variant in variants.entries) {
-        if (variant.key.endsWith('DepthNormalSurface')) continue;
-        expect(
-          variant.value,
-          contains('#define FLUTTER_SCENE_NO_DIRECTIONAL_LIGHT'),
+  for (final (property, define, of) in [
+    (
+      'directional_light',
+      'FLUTTER_SCENE_NO_DIRECTIONAL_LIGHT',
+      (FmatDocument material) => material.directionalLight,
+    ),
+    (
+      'punctual_lights',
+      'FLUTTER_SCENE_NO_PUNCTUAL_LIGHTS',
+      (FmatDocument material) => material.punctualLights,
+    ),
+  ]) {
+    test('$property: false compiles the lighting out', () async {
+      final impellerc = await findImpellerC();
+      final temp = Directory.systemTemp.createTempSync('no_$property');
+      try {
+        final compiled = compileFmat(
+          _hooked.replaceFirst(
+            'shading_model: lit,',
+            'shading_model: lit,\n  $property: false,',
+          ),
+          fileName: 'no_$property.fmat',
         );
-        await _compile(
-          impellerc,
-          temp,
-          '${variant.key}_gles',
-          variant.value,
-          '--opengl-es',
+        expect(of(compiled.material), isFalse);
+        final variants = emitFragmentShaderVariants(
+          compiled,
+          generateShadowVariant: true,
         );
-        // The light's inlined Light() copy is gone from the output.
-        await _compile(
-          impellerc,
-          temp,
-          '${variant.key}_full_gles',
-          full[variant.key]!,
-          '--opengl-es',
+        final full = emitFragmentShaderVariants(
+          compileFmat(_hooked, fileName: 'hooked.fmat'),
+          generateShadowVariant: true,
         );
-        final trimmed = File.fromUri(
-          temp.uri.resolve('${variant.key}_gles.out'),
-        ).lengthSync();
-        final untrimmed = File.fromUri(
-          temp.uri.resolve('${variant.key}_full_gles.out'),
-        ).lengthSync();
-        expect(trimmed, lessThan(untrimmed));
+        for (final variant in variants.entries) {
+          if (variant.key.endsWith('DepthNormalSurface')) continue;
+          expect('#define $define\n'.allMatches(variant.value), hasLength(1));
+          await _compile(
+            impellerc,
+            temp,
+            '${variant.key}_gles',
+            variant.value,
+            '--opengl-es',
+          );
+          // The lighting's inlined Light() copy is gone from the output.
+          await _compile(
+            impellerc,
+            temp,
+            '${variant.key}_full_gles',
+            full[variant.key]!,
+            '--opengl-es',
+          );
+          final trimmed = File.fromUri(
+            temp.uri.resolve('${variant.key}_gles.out'),
+          ).lengthSync();
+          final untrimmed = File.fromUri(
+            temp.uri.resolve('${variant.key}_full_gles.out'),
+          ).lengthSync();
+          expect(trimmed, lessThan(untrimmed));
+        }
+      } finally {
+        temp.deleteSync(recursive: true);
       }
-    } finally {
-      temp.deleteSync(recursive: true);
-    }
-  });
+    });
 
-  test('directional_light: false requires a lit material', () {
-    expect(
-      () => compileFmat(
-        _customAmbient
-            .replaceFirst('shading_model: lit', 'shading_model: unlit')
-            .replaceFirst(
-              'environment_lighting: false',
-              'directional_light: false',
-            ),
-        fileName: 'bad.fmat',
+    test('$property: false requires a lit material', () {
+      expect(
+        () => compileFmat(
+          _customAmbient
+              .replaceFirst('shading_model: lit', 'shading_model: unlit')
+              .replaceFirst('environment_lighting: false', '$property: false'),
+          fileName: 'bad.fmat',
+        ),
+        throwsA(isA<FmatException>()),
+      );
+    });
+  }
+
+  test('a variant without the loop defines it out once', () {
+    final compiled = compileFmat(
+      _hooked.replaceFirst(
+        'shading_model: lit,',
+        'shading_model: lit,\n  punctual_lights: false,',
       ),
-      throwsA(isA<FmatException>()),
+      fileName: 'once.fmat',
+    );
+    const define = 'FLUTTER_SCENE_NO_PUNCTUAL_LIGHTS';
+    expect(
+      '#define $define\n'.allMatches(
+        emitFragmentGlsl(compiled.material, defines: const [define]),
+      ),
+      hasLength(1),
     );
   });
 

@@ -123,6 +123,8 @@ An app that builds its own `.fmat` materials sets the same list as `flutter_scen
 
 `light_profiles: false` removes `PointLight.profile` and `SpotLight.profile`. A light that has one then draws as a plain point or spot light. `cloud_shadows: false` removes `DirectionalLight.cloudShadowStrength`.
 
+A `.fmat` that no point or spot light ever reaches can set `punctual_lights: false`, which leaves their loop out of its shader, as `directional_light: false` leaves out the sun.
+
 ## Warming up
 
 A pipeline compiles the first time something draws with it, which can stall a frame. Warm-up compiles them ahead of time, offscreen.

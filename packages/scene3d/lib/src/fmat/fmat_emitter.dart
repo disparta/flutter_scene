@@ -567,6 +567,11 @@ String emitFragmentGlsl(
   if (!material.directionalLight) {
     sb.writeln('#define FLUTTER_SCENE_NO_DIRECTIONAL_LIGHT');
   }
+  // A variant whose key leaves the loop out already defines it.
+  const noPunctualLights = 'FLUTTER_SCENE_NO_PUNCTUAL_LIGHTS';
+  if (!material.punctualLights && !defines.contains(noPunctualLights)) {
+    sb.writeln('#define $noPunctualLights');
+  }
   // A depth surface of a lit material runs only Surface(), so it carries none
   // of the lighting framework. Every resource it declares and never reads is
   // reflected at set 0, binding 0, where on Vulkan it collides with the vertex
