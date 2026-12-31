@@ -552,11 +552,16 @@ class ScenePass extends RenderGraphPass {
     final commandBuffer = context.beginCommandBuffer();
     final renderPass = commandBuffer.createRenderPass(target);
 
-    // Draw the background first, behind the geometry. It writes no depth, so
-    // the opaque phase (depth-tested against the cleared far value) draws
-    // over it; the encoder constructor below re-asserts the opaque state.
-    final skybox = _skybox;
-    if (skybox != null) {
+    // The background is drawn after the opaque phase, at the far plane and
+    // depth-tested, so only the pixels no geometry covered are shaded. Drawn
+    // first it filled the whole target every frame, which a camera looking
+    // down at terrain then drew over entirely: a full-screen pass of the sky
+    // shader for nothing, about an eighth of the graphics time of a handheld
+    // at 10 W drawing 1080p. A pass with no depth has nothing to test against
+    // and draws it first.
+    void encodeBackground() {
+      final skybox = _skybox;
+      if (skybox == null) return;
       encodeSkybox(
         renderPass,
         context.transientsBuffer,
@@ -571,6 +576,8 @@ class ScenePass extends RenderGraphPass {
         resolveInfo: _skyResolveInfo,
       );
     }
+
+    if (depth == null) encodeBackground();
 
     final encoder = SceneEncoder(
       renderPass,
@@ -587,6 +594,13 @@ class ScenePass extends RenderGraphPass {
       primaryView: _primaryView,
       cullingFrustum: _cullingFrustum,
     );
+    void encodeBehindOpaque() {
+      if (depth == null) return;
+      encodeBackground();
+      // The sky bound its own pipeline and state behind the encoder's back.
+      encoder.invalidateBoundState();
+    }
+
     final excluded = _excludeNodes;
     void submitItem(RenderItem item) {
       if (excluded != null && isNodeExcluded(item.sourceNode, excluded)) {
@@ -617,6 +631,7 @@ class ScenePass extends RenderGraphPass {
       final flushWatch = profileRendering ? (Stopwatch()..start()) : null;
       encoder.flushOpaque();
       _encodeCanvasCutout(renderPass, context, encoder);
+      encodeBehindOpaque();
       _interleaveCanvasWorld(
         encoder,
         context,
@@ -657,6 +672,7 @@ class ScenePass extends RenderGraphPass {
     // readers get the accumulated color produced by the preceding batch.
     encoder.flushOpaque();
     _encodeCanvasCutout(renderPass, context, encoder);
+    encodeBehindOpaque();
     _interleaveCanvasWorld(
       encoder,
       context,

@@ -35,15 +35,15 @@ final gpu.BufferView _fullscreenQuadView = gpu.BufferView(
 
 /// Draws [skybox] into [renderPass] as the scene background.
 ///
-/// Issued before the scene geometry, into the same HDR color target: the sky
-/// covers the screen, writes no depth (so opaque geometry, depth-tested
-/// against the cleared far value, draws over it) and does not blend. Exposure
+/// Issued after the opaque geometry, into the same HDR color target: the sky
+/// draws at the far plane, so it covers only the pixels still at the cleared
+/// depth, writes no depth and does not blend. Exposure
 /// and tone mapping are applied later by the resolve pass, so the sky is
 /// emitted as linear HDR radiance with premultiplied alpha.
 ///
 /// The render pass is left with the skybox's fixed-function state (no depth
-/// write, `lessEqual` depth compare, no cull, no blend); the scene encoder
-/// re-asserts the opaque-phase state when it is constructed afterward.
+/// write, `lessEqual` depth compare, no cull, no blend), so call
+/// `SceneEncoder.invalidateBoundState` before the encoder draws on.
 void encodeSkybox(
   gpu.RenderPass renderPass,
   TransientWriter transientsBuffer,
