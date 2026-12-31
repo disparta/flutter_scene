@@ -68,6 +68,9 @@ final class HookOptions {
     this.compiledOutLightingFeatures = const {},
     this.compiledOutMaterialFeatures = const {},
     this.genericShaderVariants = false,
+    this.shadowVariants = false,
+    this.directionalShadowFilter,
+    this.maxShadowCascades,
   });
 
   /// Reads the options declared for the package [input] is building.
@@ -92,7 +95,20 @@ final class HookOptions {
           input.userDefines['flutter_scene_material_features'],
     ),
     genericShaderVariants: input.userDefines['shader_variants'] == 'generic',
+    shadowVariants: input.userDefines['flutter_scene_shadow_variants'] == true,
+    directionalShadowFilter: _typed<String>(
+      input,
+      'flutter_scene_directional_shadow_filter',
+    ),
+    maxShadowCascades: _typed<int>(input, 'flutter_scene_max_shadow_cascades'),
   );
+
+  // A user-define of another type fails the build rather than being ignored.
+  static T? _typed<T>(HookInput input, String define) {
+    final value = input.userDefines[define];
+    if (value is T?) return value;
+    throw FormatException('flutter_scene: $define must be a $T.');
+  }
 
   static bool _flag(HookInput input, String define, String environment) =>
       input.userDefines[define] == true ||
@@ -120,6 +136,18 @@ final class HookOptions {
   /// Whether the app chose the generic shader variants (`shader_variants:
   /// generic`) over ones built for it.
   final bool genericShaderVariants;
+
+  /// Whether an app hook's `buildMaterials` gives lit materials a no-shadow
+  /// entry and a `Shadow` twin, from `flutter_scene_shadow_variants`.
+  final bool shadowVariants;
+
+  /// The one sun-shadow filter an app hook's `buildMaterials` compiles in,
+  /// from `flutter_scene_directional_shadow_filter`, or null for all.
+  final String? directionalShadowFilter;
+
+  /// The most shadow cascades an app hook's `buildMaterials` compiles in,
+  /// from `flutter_scene_max_shadow_cascades`, or null for all.
+  final int? maxShadowCascades;
 }
 
 /// Whether the cache is disabled via [kDisableBuildCacheEnv].

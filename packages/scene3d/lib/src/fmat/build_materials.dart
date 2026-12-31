@@ -26,6 +26,8 @@ import 'fmat_emitter.dart'
         canvasMaterialOutputs,
         depthSurfaceEntryName,
         emitCanvasGlsl,
+        kShadowCascadesDefine,
+        kShadowFilterDefine,
         materialDepthSurfaceKinds;
 import 'package:scene_core/src/gpu/web/shader_bundle_generated.dart' as fb;
 import 'depth_surface_fallback.dart';
@@ -240,6 +242,29 @@ const List<String> frameworkShaderFilesForTesting = _frameworkShaderFiles;
 /// features out of the materials, like flutter_scene's own
 /// `lighting_features` does for the engine's shaders, so set both.
 ///
+/// With [shadowVariants] every lit material is compiled twice: the entry drawn
+/// while the scene binds no shadow atlas leaves the shadow sampling out, and a
+/// `Shadow` twin keeps it, as the bundled physical materials do. A draw picks
+/// between them by itself. False by default, which leaves one entry with the
+/// sampling and the no-shadow shaders to the variants `shader_variants: exact`
+/// builds. The app's `flutter_scene_shadow_variants` hook user-define sets the
+/// default.
+///
+/// [directionalShadowFilter] (a `DirectionalShadowFilter` value's name, such
+/// as `'bilinearPcf'`; build hooks cannot import the enum) and
+/// [maxShadowCascades] compile the sun-shadow sampling for one filter and at
+/// most that many cascades. The materials then sample that way whatever
+/// `DirectionalLight.shadowFilter` says, and read no cascade past the count,
+/// so set them only to what every light these materials are drawn under uses.
+/// OpenGL ES drivers on budget phones charge for the filters and cascades a
+/// frame never takes. Null, the default, takes the app's
+/// `flutter_scene_directional_shadow_filter` and
+/// `flutter_scene_max_shadow_cascades` hook user-defines, and without those
+/// compiles every filter and cascade the build has. The bundle's
+/// `.index.json` lists what it was built with under `defines`, and the
+/// variants built for the app follow it. The engine's own materials keep
+/// every filter `lighting_features` leaves in.
+///
 /// [includeDirectories] go on the include path after flutter_scene's
 /// `shaders/`, so materials can share the app's own GLSL through
 /// `#include <file.glsl>`. Editing a `.glsl` file in them recompiles the
@@ -252,6 +277,9 @@ Future<void> buildMaterials({
   String discoveryRoot = 'assets/',
   MaterialAssetMode assetMode = MaterialAssetMode.generatedTree,
   bool? debugViews,
+  bool? shadowVariants,
+  String? directionalShadowFilter,
+  int? maxShadowCascades,
   List<Uri> includeDirectories = const [],
 }) => _buildMaterials(
   buildInput: buildInput,
@@ -265,7 +293,74 @@ Future<void> buildMaterials({
   compiledOutLightingFeatures: HookOptions.of(
     buildInput,
   ).compiledOutLightingFeatures,
+  generateShadowVariants:
+      shadowVariants ?? HookOptions.of(buildInput).shadowVariants,
+  shadowSampling: shadowSamplingDefines(
+    filter:
+        directionalShadowFilter ??
+        HookOptions.of(buildInput).directionalShadowFilter,
+    maxCascades:
+        maxShadowCascades ?? HookOptions.of(buildInput).maxShadowCascades,
+    compiledOut: HookOptions.of(buildInput).compiledOutLightingFeatures,
+  ),
 );
+
+/// `DirectionalShadowFilter`'s value names in index order, which is the
+/// number the shaders compare against. Kept here because a build hook runs
+/// without Flutter and cannot import the enum; a test holds the two in step.
+const List<String> kDirectionalShadowFilterNames = [
+  'rotatedPoisson',
+  'fixedPcf',
+  'pcss',
+  'bilinearPcf',
+  'vsm',
+  'bilinear',
+];
+
+/// The shader index of the `DirectionalShadowFilter` named [name].
+int shadowFilterIndex(String name) {
+  final index = kDirectionalShadowFilterNames.indexOf(name);
+  if (index < 0) {
+    throw ArgumentError.value(
+      name,
+      'directionalShadowFilter',
+      'Expected one of ${kDirectionalShadowFilterNames.join(', ')}',
+    );
+  }
+  return index;
+}
+
+/// The defines that compile the sun-shadow sampling for the filter named
+/// [filter] alone and at most [maxCascades] cascades, each left open when
+/// null.
+///
+/// Throws for a filter whose [LightingFeature] is in [compiledOut], since the
+/// renderer would then draw the shadow map for another one.
+List<String> shadowSamplingDefines({
+  String? filter,
+  int? maxCascades,
+  Set<LightingFeature> compiledOut = const {},
+}) {
+  final feature = switch (filter) {
+    'pcss' => LightingFeature.pcssShadows,
+    'vsm' => LightingFeature.varianceShadows,
+    'bilinearPcf' || 'bilinear' => LightingFeature.bilinearShadows,
+    _ => null,
+  };
+  if (feature != null && compiledOut.contains(feature)) {
+    throw ArgumentError.value(
+      filter,
+      'directionalShadowFilter',
+      'lighting_features turns ${feature.key} off, so no light can draw with '
+          'this filter',
+    );
+  }
+  if (maxCascades != null) RangeError.checkValueInInterval(maxCascades, 1, 4);
+  return [
+    if (filter != null) '$kShadowFilterDefine ${shadowFilterIndex(filter)}',
+    if (maxCascades != null) '$kShadowCascadesDefine $maxCascades',
+  ];
+}
 
 /// Builds flutter_scene's bundled physical material shaders.
 ///
@@ -366,6 +461,7 @@ Future<void> _buildMaterials({
   String? fileVariant,
   bool debugViews = false,
   Set<LightingFeature> compiledOutLightingFeatures = const {},
+  List<String> shadowSampling = const [],
   List<Uri> includeDirectories = const [],
 }) async {
   // ignore: deprecated_member_use_from_same_package
@@ -447,7 +543,9 @@ Future<void> _buildMaterials({
   final variant =
       '${fileVariant ?? await engineIdentity()}'
       '${debugViews ? debugViewsVariantSuffix : ''}'
-      '${lightingFeaturesVariantSuffix(compiledOutLightingFeatures)}';
+      '${lightingFeaturesVariantSuffix(compiledOutLightingFeatures)}'
+      '${shadowSampling.isEmpty ? '' : ' ${shadowSampling.join(',')}'}'
+      '${generateShadowVariants && fileVariant == null ? ' shadow_twins' : ''}';
   final shippedBundleFile = tree == null
       ? bundleFile
       : File.fromUri(
@@ -503,6 +601,7 @@ Future<void> _buildMaterials({
       '${describeCompiledOutLightingFeatures(compiledOutLightingFeatures)} '
       'lightmaps=${(lightmapVariantMaterials.toList()..sort()).join(',')} '
       'parallax=${(parallaxVariantMaterials.toList()..sort()).join(',')} '
+      'shadow_sampling=${shadowSampling.join(',')} '
       'text=$textVariants index=defines',
     ),
   );
@@ -624,6 +723,7 @@ Future<void> _buildMaterials({
         generateTextVariant: textVariants,
         debugViews: debugViews,
         compiledOutLightingFeatures: compiledOutLightingFeatures,
+        shadowSampling: shadowSampling,
       );
       for (final kind in materialDepthSurfaceKinds(compiled.material)) {
         depthSurfaceOwners[depthSurfaceEntryName(compiled.material, kind)] =
@@ -840,6 +940,7 @@ Future<void> _buildMaterials({
     sharedDefines: fmatBundleDefines(
       debugViews: debugViews,
       compiledOutLighting: compiledOutLightingFeatures,
+      shadowSampling: shadowSampling,
     ),
     includePaths: includePaths,
   );
@@ -921,6 +1022,7 @@ Map<String, String> emitFragmentShaderVariants(
   bool generateTextVariant = true,
   bool debugViews = false,
   Set<LightingFeature> compiledOutLightingFeatures = const {},
+  List<String> shadowSampling = const [],
 }) {
   final material = compiled.material;
   // A 2D material is one entry per record kind and output its `draws:` and
@@ -941,6 +1043,10 @@ Map<String, String> emitFragmentShaderVariants(
   final base = fmatBundleDefines(
     debugViews: debugViews,
     compiledOutLighting: compiledOutLightingFeatures,
+    // An entry that samples no shadow atlas has no filter to choose.
+    shadowSampling: material.shadingModel == FmatShadingModel.unlit
+        ? const []
+        : shadowSampling,
   );
   // Cutouts emit all depth passes; opaque lit/physical materials emit
   // linearDepthNormal so SSR/SSGI read per-pixel surface properties.

@@ -551,7 +551,7 @@ class FmatMaterial extends Material implements HotReloadableFmat {
 
   /// Sets the text variant the sidecar [metadata] names (`text`) and its
   /// cube twin when the material samples the environment, looking each up
-  /// with [shaderFor].
+  /// with [shaderFor], along with their shadow twins when the bundle has them.
   // TODO(text-fmat-hot-reload): a hot reload keeps the text variants it
   // loaded with, as it keeps the cube twin.
   @internal
@@ -564,10 +564,13 @@ class FmatMaterial extends Material implements HotReloadableFmat {
     gpu.Shader require(String name) =>
         shaderFor(name) ??
         (throw StateError('Text shader entry "$name" is missing.'));
+    final cube = sidecarSamplesEnvironment(metadata);
     setTextFragmentShaders(
       require(entry),
-      cube: sidecarSamplesEnvironment(metadata)
-          ? require(radianceCubeEntryName(entry))
+      shadow: shaderFor('${entry}Shadow'),
+      cube: cube ? require(radianceCubeEntryName(entry)) : null,
+      cubeShadow: cube
+          ? shaderFor(radianceCubeEntryName('${entry}Shadow'))
           : null,
     );
   }

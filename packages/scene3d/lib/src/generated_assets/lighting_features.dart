@@ -47,8 +47,9 @@ enum LightingFeature {
     'FLUTTER_SCENE_NO_SHADOW_TRANSMISSION',
   ),
 
-  /// The sun's `DirectionalShadowFilter.bilinearPcf` kernel. A light asking for
-  /// it draws with the default filter. PCSS keeps its own bilinear taps.
+  /// The sun's `DirectionalShadowFilter.bilinearPcf` kernel and
+  /// `DirectionalShadowFilter.bilinear` tap. A light asking for either draws
+  /// with the default filter. PCSS keeps its own bilinear taps.
   bilinearShadows('bilinear_shadows', 'FLUTTER_SCENE_NO_BILINEAR_SHADOWS'),
 
   /// Bent normals, bent-cone specular occlusion and screen-space indirect

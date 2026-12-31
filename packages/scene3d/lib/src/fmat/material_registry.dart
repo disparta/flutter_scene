@@ -278,6 +278,14 @@ final class FmatMaterialRegistry {
             vertexShaders: vertexShaders,
           );
     }
+    // A lit material built with shadow variants draws its `Shadow` twin
+    // while the scene binds a shadow atlas; the plain entry leaves the
+    // shadow sampling out. Bundles built without the twins have none, and
+    // their one entry serves both.
+    if (shaderLibrary['${resolution.entry.entryName}Shadow']
+        case final shadowed?) {
+      material.setShadowFragmentShader(shadowed);
+    }
     _applyRadianceCubeShader(
       material,
       metadata,
@@ -677,5 +685,8 @@ void _applyRadianceCubeShader(
       '$shaderBundleAssetKey. Rebuild the material bundle.',
     );
   }
-  material.setRadianceCubeFragmentShaders(shader);
+  material.setRadianceCubeFragmentShaders(
+    shader,
+    shadow: shaderLibrary[radianceCubeEntryName('${entryName}Shadow')],
+  );
 }

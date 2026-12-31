@@ -11,6 +11,48 @@
 #define SHADOW_TEXEL_SIZE frag_info.shadow_texel_size
 #include <directional_shadow.glsl>
 
+// The sun-shadow filters this shader holds. FLUTTER_SCENE_SHADOW_FILTER (a
+// DirectionalShadowFilter index, from
+// `buildMaterials(directionalShadowFilter:)`) compiles that one in and the
+// others out, whatever the light asks for. The choice between them is
+// uniform, but OpenGL ES drivers on budget phones charge for the branches
+// not taken. Without it the light picks among every filter the build kept
+// (LightingFeature's pcssShadows, varianceShadows and bilinearShadows).
+#ifdef FLUTTER_SCENE_SHADOW_FILTER
+#define SHADOW_FILTER_INDEX float(FLUTTER_SCENE_SHADOW_FILTER)
+#if FLUTTER_SCENE_SHADOW_FILTER < 2
+#define SHADOW_FILTER_HAS_KERNEL
+#elif FLUTTER_SCENE_SHADOW_FILTER == 2
+#define SHADOW_FILTER_HAS_PCSS
+#elif FLUTTER_SCENE_SHADOW_FILTER == 3
+#define SHADOW_FILTER_HAS_BILINEAR_PCF
+#elif FLUTTER_SCENE_SHADOW_FILTER == 4
+#define SHADOW_FILTER_HAS_VSM
+#else
+#define SHADOW_FILTER_HAS_BILINEAR
+#endif
+#else
+#define SHADOW_FILTER_INDEX frag_info.directional_light_direction.w
+#define SHADOW_FILTER_HAS_KERNEL
+#ifndef FLUTTER_SCENE_NO_PCSS_SHADOWS
+#define SHADOW_FILTER_HAS_PCSS
+#endif
+#ifndef FLUTTER_SCENE_NO_BILINEAR_SHADOWS
+#define SHADOW_FILTER_HAS_BILINEAR_PCF
+#define SHADOW_FILTER_HAS_BILINEAR
+#endif
+#ifndef FLUTTER_SCENE_NO_VARIANCE_SHADOWS
+#define SHADOW_FILTER_HAS_VSM
+#endif
+#endif
+
+// The most cascades this shader reads (`buildMaterials(maxShadowCascades:)`).
+#ifdef FLUTTER_SCENE_SHADOW_CASCADES
+#define MAX_SHADOW_CASCADES FLUTTER_SCENE_SHADOW_CASCADES
+#else
+#define MAX_SHADOW_CASCADES 4
+#endif
+
 // Samples the caster depth for the soft-shadow blocker search, with the
 // same tile mapping as ShadowTap and no comparison.
 highp float ShadowTapDepth(vec2 p, float ca, float sa, highp float radius,
@@ -123,7 +165,9 @@ float SampleCascade(int cascade, int count, highp vec3 proj, highp float box,
   // Select the tap positions without duplicating the texture samples in both
   // branches. Duplicating both kernels here expands to 33 samples per cascade
   // in the generated GLES source even though the choice is uniform.
-  float filter_index = frag_info.directional_light_direction.w;
+  float filter_index = SHADOW_FILTER_INDEX;
+#if defined(SHADOW_FILTER_HAS_KERNEL) || defined(SHADOW_FILTER_HAS_PCSS) || \
+    defined(SHADOW_FILTER_HAS_BILINEAR_PCF)
   float fixed_filter = step(0.5, filter_index) * (1.0 - step(1.5, filter_index));
   // The fixed grid does not rotate, so it skips the noise, cosine, and sine.
   float ca = 1.0;
@@ -136,19 +180,15 @@ float SampleCascade(int cascade, int count, highp vec3 proj, highp float box,
     ca = cos(angle);
     sa = sin(angle);
   }
+#endif
 
   // World-space penumbra -> this cascade's UV space, floored at a texel.
   highp float max_radius =
       max(frag_info.shadow_softness / box, frag_info.shadow_texel_size);
   highp float radius = max_radius;
-#ifdef FLUTTER_SCENE_NO_PCSS_SHADOWS
-  // Compiled out (LightingFeature.pcssShadows): the runtime never selects it,
-  // and a constant lets the compiler drop the blocker search and its kernel.
-  bool is_pcss = false;
-#else
-  bool is_pcss = filter_index > 1.5 && filter_index < 2.5;
-#endif
   bool pcss_lit = false;
+#ifdef SHADOW_FILTER_HAS_PCSS
+  bool is_pcss = filter_index > 1.5 && filter_index < 2.5;
   if (is_pcss) {
     // Percentage-closer soft shadows: find the mean blocker depth inside the
     // light's angular cone, then widen the filter with the blocker distance
@@ -190,6 +230,7 @@ float SampleCascade(int cascade, int count, highp vec3 proj, highp float box,
       radius = clamp(penumbra, 0.75 * frag_info.shadow_texel_size, max_radius);
     }
   }
+#endif
 
   // The Poisson positions are selected when fixed_filter is 0, the stable grid
   // positions when it is 1. The latter preserves the same 17-tap pattern.
@@ -197,12 +238,20 @@ float SampleCascade(int cascade, int count, highp vec3 proj, highp float box,
   // Most fragments are fully lit or fully shadowed. Probe the kernel's center
   // and corners first and run the full kernel only where they disagree (the
   // penumbra), which cuts the shadow-map reads on texture-rate-bound GPUs.
-  // PCSS and VSM take their own paths.
+  // PCSS, VSM, and the single bilinear tap, which reads fewer texels than the
+  // probe would, take their own paths.
   bool settled = false;
   if (pcss_lit) {
     shadow = 1.0;
     settled = true;
-#ifndef FLUTTER_SCENE_NO_VARIANCE_SHADOWS
+#ifdef SHADOW_FILTER_HAS_BILINEAR
+  } else if (filter_index > 4.5) {
+    // One bilinear tap at the receiver: 4 samples, an edge one texel wide.
+    shadow = ShadowTapBilinear(vec2(0.0), 0.0, uv, origin, extent,
+                               receiver_depth, receiver_plane_slope);
+    settled = true;
+#endif
+#ifdef SHADOW_FILTER_HAS_VSM
   } else if (filter_index > 3.5) {
     // Variance Shadow Map: bilinear FP32 moment lookup + Chebyshev bound.
     highp vec2 moments = SampleVsmMomentsBilinear(uv, origin, extent);
@@ -210,6 +259,7 @@ float SampleCascade(int cascade, int count, highp vec3 proj, highp float box,
         moments, receiver_depth, frag_info.cloud_shadow_offset.z);
     settled = true;
 #endif
+#if defined(SHADOW_FILTER_HAS_KERNEL) || defined(SHADOW_FILTER_HAS_BILINEAR_PCF)
   } else if (filter_index < 1.5 || (filter_index > 2.5 && filter_index < 3.5)) {
     float probe =
         ShadowTap(vec2(0.0), ca, sa, radius, uv, origin, extent,
@@ -224,10 +274,12 @@ float SampleCascade(int cascade, int count, highp vec3 proj, highp float box,
                   receiver_depth, receiver_plane_slope);
     settled = probe < 0.5 || probe > 4.5;
     shadow = probe * 0.2;
+#endif
   }
   if (settled) {
-    // The probes agree, PCSS found no blockers, or VSM resolved directly.
-#ifndef FLUTTER_SCENE_NO_BILINEAR_SHADOWS
+    // The probes agree, PCSS found no blockers, or the filter resolved
+    // directly.
+#ifdef SHADOW_FILTER_HAS_BILINEAR_PCF
   } else if (filter_index > 2.5) {
     // 4-tap bilinear PCF: 4 taps x 4 texels = 16 samples total (matching the
     // 16-sample budget), producing continuous analog filtering with zero
@@ -242,6 +294,7 @@ float SampleCascade(int cascade, int count, highp vec3 proj, highp float box,
                                   extent, receiver_depth, receiver_plane_slope);
     shadow = lit * 0.25;
 #endif
+#ifdef SHADOW_FILTER_HAS_PCSS
   } else if (is_pcss) {
     // 24-tap rotated bilinear Vogel disk for smooth contact edges and wide
     // variable-width PCSS penumbras.
@@ -256,6 +309,8 @@ float SampleCascade(int cascade, int count, highp vec3 proj, highp float box,
                                receiver_plane_slope);
     }
     shadow = lit * (1.0 / 24.0);
+#endif
+#ifdef SHADOW_FILTER_HAS_KERNEL
   } else {
     int sample_count = fixed_filter > 0.5 ? 17 : 16;
     float lit = 0.0;
@@ -266,6 +321,7 @@ float SampleCascade(int cascade, int count, highp vec3 proj, highp float box,
                        receiver_depth, receiver_plane_slope);
     }
     shadow = lit / float(sample_count);
+#endif
   }
 
   // Only the last cascade has a real outer edge (inner cascades hand
@@ -322,16 +378,29 @@ float SampleShadow(highp vec3 world_pos, vec3 n) {
   // A fully faded fragment would discard its taps, so it skips them.
   // A single `return` (no early return inside the loop) also avoids a
   // nested-loop pattern that crashes a Direct3D shader compiler.
+  //
+  // FLUTTER_SCENE_SHADOW_CASCADES bounds the loop by a constant and leaves the
+  // matrices past that count out, for the same reason as
+  // FLUTTER_SCENE_SHADOW_FILTER.
   if (fade < 1.0) {
+#ifdef FLUTTER_SCENE_SHADOW_CASCADES
+    for (int i = 0; i < FLUTTER_SCENE_SHADOW_CASCADES; i++) {
+      if (weight < 1.0 && i < count) {
+#else
     for (int i = 0; i < count; i++) {
       // No break: the remaining cascades fall through this test instead, so
       // the loop has a single exit.
       if (weight < 1.0) {
+#endif
         highp vec4 pos = vec4(biased_world_pos, 1.0);
 #if defined(IMPELLER_TARGET_METAL) || defined(IMPELLER_TARGET_VULKAN)
         highp mat4 light_matrix = frag_info.light_space_matrix[i];
         highp vec4 light_clip = light_matrix * pos;
         highp float box = frag_info.cascade_box_sizes[i];
+#elif MAX_SHADOW_CASCADES == 1
+        highp mat4 light_matrix = frag_info.light_space_matrix[0];
+        highp vec4 light_clip = light_matrix * pos;
+        highp float box = frag_info.cascade_box_sizes[0];
 #else
         // Literal indices, since some GLES drivers misread a dynamically
         // indexed uniform array. Each branch transforms by its own matrix,
@@ -343,18 +412,22 @@ float SampleShadow(highp vec3 world_pos, vec3 n) {
           light_matrix = frag_info.light_space_matrix[0];
           light_clip = light_matrix * pos;
           box = frag_info.cascade_box_sizes[0];
+#if MAX_SHADOW_CASCADES > 2
         } else if (i == 1) {
           light_matrix = frag_info.light_space_matrix[1];
           light_clip = light_matrix * pos;
           box = frag_info.cascade_box_sizes[1];
+#endif
+#if MAX_SHADOW_CASCADES > 3
         } else if (i == 2) {
           light_matrix = frag_info.light_space_matrix[2];
           light_clip = light_matrix * pos;
           box = frag_info.cascade_box_sizes[2];
+#endif
         } else {
-          light_matrix = frag_info.light_space_matrix[3];
+          light_matrix = frag_info.light_space_matrix[MAX_SHADOW_CASCADES - 1];
           light_clip = light_matrix * pos;
-          box = frag_info.cascade_box_sizes[3];
+          box = frag_info.cascade_box_sizes[MAX_SHADOW_CASCADES - 1];
         }
 #endif
         highp vec3 proj = light_clip.xyz / light_clip.w;
@@ -390,7 +463,7 @@ float SampleShadow(highp vec3 world_pos, vec3 n) {
 vec3 SampleDirectionalShadowTransmission(highp vec3 world_pos, vec3 n) {
   vec3 result = vec3(1.0);
   if (frag_info.cloud_shadow_offset.w >= 0.5 &&
-      frag_info.directional_light_direction.w <= 3.5) {
+      abs(SHADOW_FILTER_INDEX - 4.0) > 0.5) {
     int count = int(frag_info.shadow_cascade_count);
     highp vec3 biased_world_pos = OffsetShadowReceiver(
         world_pos, n, -normalize(frag_info.directional_light_direction.xyz),
@@ -415,6 +488,7 @@ vec3 SampleDirectionalShadowTransmission(highp vec3 world_pos, vec3 n) {
         found_idx = 0;
       }
     }
+#if MAX_SHADOW_CASCADES > 1
     if (!found && count > 1) {
       highp vec4 lc = frag_info.light_space_matrix[1] * pos;
       highp vec3 proj = lc.xyz / lc.w;
@@ -427,6 +501,8 @@ vec3 SampleDirectionalShadowTransmission(highp vec3 world_pos, vec3 n) {
         found_idx = 1;
       }
     }
+#endif
+#if MAX_SHADOW_CASCADES > 2
     if (!found && count > 2) {
       highp vec4 lc = frag_info.light_space_matrix[2] * pos;
       highp vec3 proj = lc.xyz / lc.w;
@@ -439,6 +515,8 @@ vec3 SampleDirectionalShadowTransmission(highp vec3 world_pos, vec3 n) {
         found_idx = 2;
       }
     }
+#endif
+#if MAX_SHADOW_CASCADES > 3
     if (!found && count > 3) {
       highp vec4 lc = frag_info.light_space_matrix[3] * pos;
       highp vec3 proj = lc.xyz / lc.w;
@@ -451,6 +529,7 @@ vec3 SampleDirectionalShadowTransmission(highp vec3 world_pos, vec3 n) {
         found_idx = 3;
       }
     }
+#endif
     if (found) {
       highp float fc = float(found_idx + count);
       highp vec2 origin =

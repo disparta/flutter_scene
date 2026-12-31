@@ -99,6 +99,13 @@ enum DirectionalShadowFilter {
   /// ([DirectionalLight.shadowLightBleedReduction]), producing smooth,
   /// prefilterable soft shadows with a single moment lookup per fragment.
   vsm,
+
+  /// One bilinear tap: 4 texel reads, a quarter of [bilinearPcf]'s. The edge
+  /// is a smooth ramp one shadow texel wide whatever
+  /// [DirectionalLight.shadowSoftness] says, so it reads crisp rather than
+  /// soft. For phone-class GPUs, where the sixteen reads of the wider filters
+  /// are most of a shadowed frame.
+  bilinear,
 }
 
 /// Controls when a shadow-casting light re-renders its shadow map tiles.
@@ -1469,7 +1476,8 @@ DirectionalShadowFilter effectiveDirectionalShadowFilter(
 ) {
   final feature = switch (filter) {
     DirectionalShadowFilter.pcss => LightingFeature.pcssShadows,
-    DirectionalShadowFilter.bilinearPcf => LightingFeature.bilinearShadows,
+    DirectionalShadowFilter.bilinearPcf ||
+    DirectionalShadowFilter.bilinear => LightingFeature.bilinearShadows,
     DirectionalShadowFilter.vsm => LightingFeature.varianceShadows,
     _ => null,
   };

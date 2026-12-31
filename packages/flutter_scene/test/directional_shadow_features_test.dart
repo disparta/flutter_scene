@@ -46,13 +46,14 @@ void main() {
     }
   });
 
-  test('only the bilinear PCF kernel falls back without bilinear_shadows', () {
+  test('only the bilinear kernels fall back without bilinear_shadows', () {
     for (final filter in DirectionalShadowFilter.values) {
       expect(
         effectiveDirectionalShadowFilter(filter, {
           LightingFeature.bilinearShadows,
         }),
-        filter == DirectionalShadowFilter.bilinearPcf
+        filter == DirectionalShadowFilter.bilinearPcf ||
+                filter == DirectionalShadowFilter.bilinear
             ? DirectionalShadowFilter.rotatedPoisson
             : filter,
       );

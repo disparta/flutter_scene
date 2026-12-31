@@ -27,15 +27,20 @@ bool sidecarSkipsOcclusion(Map<String, Object?> metadata) =>
     metadata['environment_lighting'] == false;
 
 /// The defines every shaded entry of one material bundle is built under,
-/// whatever its key: the surface debug views when the build has them, and
-/// each lighting feature it compiles out.
+/// whatever its key: the surface debug views when the build has them, each
+/// lighting feature it compiles out, and the one sun-shadow filter and
+/// cascade limit it is specialised to ([shadowSamplingDefines]).
+///
+/// An entry that samples no shadow atlas reads none of the last ones.
 List<String> fmatBundleDefines({
   required bool debugViews,
   required Set<LightingFeature> compiledOutLighting,
+  List<String> shadowSampling = const [],
 }) => [
   if (debugViews) kDebugViewsDefine,
   for (final feature in LightingFeature.values)
     if (compiledOutLighting.contains(feature)) feature.define,
+  ...shadowSampling,
 ];
 
 /// The first-lane lighting feature bits a generic entry of a material
